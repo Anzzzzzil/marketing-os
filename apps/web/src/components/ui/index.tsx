@@ -132,3 +132,68 @@ export function PageHeader({ title, description, actions }: { title: string; des
     </div>
   );
 }
+
+export function Spinner({ label = 'Loading…' }: { label?: string }) {
+  return (
+    <div role="status" className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+      <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600" aria-hidden />
+      {label}
+    </div>
+  );
+}
+
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+      <p>{message}</p>
+      {onRetry && (
+        <button type="button" onClick={onRetry} className="mt-2 font-medium underline underline-offset-2">
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+const fieldBase =
+  'rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 disabled:bg-slate-50 disabled:text-slate-500';
+
+/** Full-width form control. */
+export const inputClass = `${fieldBase} w-full px-3 py-2`;
+
+/** Compact control for filter bars and toolbars (sizes to its content). */
+export const compactSelectClass = `${fieldBase} w-auto px-2.5 py-1.5`;
+
+/** Compact full-width search box with room for a leading icon. */
+export const searchInputClass = `${fieldBase} w-full py-1.5 pr-3 pl-9`;
+
+export function Field({
+  label,
+  htmlFor,
+  hint,
+  error,
+  children,
+  className,
+}: {
+  label: string;
+  htmlFor: string;
+  hint?: string;
+  error?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={className}>
+      <label htmlFor={htmlFor} className="mb-1 block text-sm font-medium text-slate-700">
+        {label}
+      </label>
+      {children}
+      {hint && !error && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
+      {error && (
+        <p className="mt-1 text-xs text-rose-700" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

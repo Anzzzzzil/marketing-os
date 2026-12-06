@@ -1,15 +1,14 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { can, type Permission, type Role } from '@mos/shared';
-import type { DataStore } from '../lib/types.ts';
+import { can, type Permission } from '@mos/shared';
+import type { Actor, DataStore } from '../lib/types.ts';
 
 export interface AuthContext {
   userId: string;
   token?: string;
 }
 
-export interface WorkspaceContext extends AuthContext {
+export interface WorkspaceContext extends Actor {
   workspaceId: string;
-  role: Role;
 }
 
 declare module 'fastify' {
@@ -18,6 +17,8 @@ declare module 'fastify' {
     workspace?: WorkspaceContext;
   }
 }
+
+export type Guards = ReturnType<typeof makeGuards>;
 
 export function makeGuards(store: DataStore, opts: { demoMode: boolean }) {
   /** Identify the caller. 401 when there is no valid session. */
@@ -40,9 +41,10 @@ export function makeGuards(store: DataStore, opts: { demoMode: boolean }) {
    * the client never tells us its role.
    */
   function requireWorkspace(...anyOf: Permission[]) {
-    return async (req: FastifyRequest<{ Params: { workspaceId: string } }>, reply: FastifyReply) => {
+    return async (req: FastifyRequest, reply: FastifyReply) => {
       if (!req.auth) return reply.code(401).send({ error: 'unauthenticated' });
-      const { workspaceId } = req.params;
+      const workspaceId = (req.params as { workspaceId?: string }).workspaceId;
+      if (!workspaceId || workspaceId.length > 64) return reply.code(400).send({ error: 'invalid_params' });
       const memberships = await store.memberships(req.auth.userId, req.auth.token);
       const membership = memberships.find((m) => m.workspaceId === workspaceId);
       if (!membership) {

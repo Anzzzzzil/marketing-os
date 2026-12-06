@@ -1,38 +1,49 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Info, OctagonAlert } from 'lucide-react';
-import { TASK_STATUS_LABELS, TASK_STATUSES, targetProgress, type TaskStatus } from '@mos/shared';
+import {
+  TASK_PLATFORM_LABELS,
+  TASK_STATUS_LABELS,
+  TASK_STATUSES,
+  isOpen,
+  isOverdue,
+  targetProgress,
+} from '@mos/shared';
 import { useSession } from '../../lib/session';
+import { useMembers, useTasks } from '../../lib/queries';
+import { errorMessage } from '../../lib/api';
 import {
   ACTIVITY,
   ALERTS,
-  DEMO_TASKS,
   TARGET_PULSE,
   UPCOMING_POSTS,
   kpisFor,
   userById,
   type Alert,
+  type DateRange,
   type Kpi,
   type Platform,
 } from '../../lib/demo-data';
 import { formatDateTime, formatNumber, relativeDay } from '../../lib/format';
-import { Avatar, Badge, Card, EmptyState, PageHeader, ProgressBar, SourceTag } from '../../components/ui';
+import {
+  Avatar,
+  Badge,
+  Card,
+  EmptyState,
+  ErrorState,
+  PageHeader,
+  ProgressBar,
+  SourceTag,
+  Spinner,
+  compactSelectClass,
+} from '../../components/ui';
 import { cn } from '../../lib/cn';
+import { STATUS_TONE, memberMap } from '../tasks/task-ui';
 
-const PLATFORM_LABEL: Record<Platform | 'internal', string> = {
+const PLATFORM_LABEL: Record<Platform, string> = {
   instagram: 'Instagram',
   facebook: 'Facebook',
   youtube: 'YouTube',
-  internal: 'Internal',
-};
-
-const STATUS_TONE: Record<TaskStatus, 'neutral' | 'brand' | 'success' | 'warning' | 'danger' | 'info'> = {
-  assigned: 'neutral',
-  in_progress: 'brand',
-  submitted: 'info',
-  needs_revision: 'warning',
-  approved: 'success',
-  completed: 'success',
-  blocked: 'danger',
 };
 
 function KpiCard({ kpi }: { kpi: Kpi }) {
@@ -80,17 +91,21 @@ function AlertRow({ alert }: { alert: Alert }) {
 }
 
 export function OverviewPage() {
-  const { workspace, user, can, dateRange } = useSession();
+  const { workspace, user, can, dateRange, setDateRange, demoMode } = useSession();
   // Captured once per mount so "overdue" stays stable across re-renders.
   const [now] = useState(() => Date.now());
+  const seesTasks = can('tasks:view_own') || can('tasks:view_all');
+  // The API already limits members to their own tasks; managers get the whole workspace.
+  const taskQuery = useTasks({}, { enabled: seesTasks });
+  const members = useMembers();
+  const byId = useMemo(() => memberMap(members.data), [members.data]);
   if (!workspace || !user) return null;
 
   const kpis = kpisFor(workspace.id, dateRange);
-  const allTasks = DEMO_TASKS.filter((t) => t.workspaceId === workspace.id);
-  // Members see only their own tasks; managers see the whole workspace.
-  const tasks = can('tasks:view_all') ? allTasks : allTasks.filter((t) => t.assigneeId === user.id);
-  const openTasks = tasks.filter((t) => t.status !== 'completed');
-  const overdue = openTasks.filter((t) => new Date(t.dueAt).getTime() < now);
+  const tasks = taskQuery.data ?? [];
+  const openTasks = tasks.filter(isOpen);
+  const overdue = openTasks.filter((t) => isOverdue(t, now));
+  const awaitingReview = tasks.filter((t) => t.status === 'submitted');
   const posts = UPCOMING_POSTS.filter((p) => p.workspaceId === workspace.id).sort((a, b) =>
     a.publishAt.localeCompare(b.publishAt),
   );
@@ -107,8 +122,15 @@ export function OverviewPage() {
         : `You have ${n} overdue ${noun}.`,
     });
   }
-  // The overdue KPI is counted from the same task list the page shows.
-  const shownKpis = kpis.map((k) => (k.key === 'overdue' ? { ...k, value: overdue.length } : k));
+  // Task counts come from the same task list the page shows. In demo mode the
+  // tasks are sample data; with Supabase they are real and therefore calculated.
+  const taskSource = demoMode ? 'demo' : 'calculated';
+  const shownKpis: Kpi[] = kpis.map((k) => {
+    if (!seesTasks || !taskQuery.data) return k;
+    if (k.key === 'overdue') return { ...k, value: overdue.length, source: taskSource };
+    if (k.key === 'pending') return { ...k, value: awaitingReview.length, source: taskSource };
+    return k;
+  });
   const activity = ACTIVITY[workspace.id] ?? [];
 
   const byStatus = TASK_STATUSES.map((s) => ({ status: s, count: tasks.filter((t) => t.status === s).length })).filter(
@@ -120,6 +142,21 @@ export function OverviewPage() {
       <PageHeader
         title={`Good to see you, ${user.name.split(' ')[0]}`}
         description={`${workspace.name} · everything that needs attention today`}
+        actions={
+          // The top bar hides the date range on phones, so offer it here instead.
+          <label className="sm:hidden">
+            <span className="sr-only">Date range</span>
+            <select
+              className={compactSelectClass}
+              value={dateRange}
+              onChange={(e) => setDateRange(e.target.value as DateRange)}
+            >
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+              <option value="90d">Last 90 days</option>
+            </select>
+          </label>
+        }
       />
 
       <div
@@ -149,12 +186,27 @@ export function OverviewPage() {
           title={can('tasks:view_all') ? 'Team workload' : 'My tasks'}
           className="lg:col-span-2"
           action={
-            <span className="text-xs text-slate-500">
-              {openTasks.length} open · <span className="text-rose-600">{overdue.length} overdue</span>
-            </span>
+            seesTasks && taskQuery.data ? (
+              <span className="flex items-center gap-3 text-xs text-slate-500">
+                <span>
+                  {openTasks.length} open · <span className="text-rose-600">{overdue.length} overdue</span>
+                </span>
+                <Link to="/tasks" className="font-medium text-brand-700 hover:underline">
+                  View all
+                </Link>
+              </span>
+            ) : undefined
           }
         >
-          {tasks.length === 0 ? (
+          {!seesTasks ? (
+            <EmptyState title="Task details are for the working team">
+              Your role can see dashboards and reports. Team tasks are visible to the people doing the work.
+            </EmptyState>
+          ) : taskQuery.isLoading ? (
+            <Spinner label="Loading tasks…" />
+          ) : taskQuery.error ? (
+            <ErrorState message={errorMessage(taskQuery.error)} onRetry={() => void taskQuery.refetch()} />
+          ) : tasks.length === 0 ? (
             <EmptyState title="No tasks yet">Tasks you're assigned will show up here.</EmptyState>
           ) : (
             <>
@@ -166,24 +218,26 @@ export function OverviewPage() {
                 ))}
               </div>
               <ul className="divide-y divide-slate-100">
-                {openTasks
-                  .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+                {[...openTasks]
+                  .sort((a, b) => (a.dueAt ?? '9999').localeCompare(b.dueAt ?? '9999'))
                   .slice(0, 6)
                   .map((t) => {
-                    const assignee = userById(t.assigneeId);
-                    const late = new Date(t.dueAt).getTime() < now;
+                    const assignee = t.assigneeId ? byId.get(t.assigneeId) : undefined;
+                    const late = isOverdue(t, now);
                     return (
                       <li key={t.id} className="flex flex-wrap items-center gap-3 py-2.5">
                         {assignee && <Avatar initials={assignee.initials} size="sm" />}
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-slate-800">{t.title}</p>
+                          <Link to={`/tasks/${t.id}`} className="block truncate text-sm font-medium text-slate-800 hover:text-brand-700">
+                            {t.title}
+                          </Link>
                           <p className="text-xs text-slate-500">
-                            {PLATFORM_LABEL[t.platform]} · {assignee?.name ?? 'Unassigned'}
+                            {TASK_PLATFORM_LABELS[t.platform]} · {assignee?.name ?? 'Unassigned'}
                           </p>
                         </div>
                         <Badge tone={STATUS_TONE[t.status]}>{TASK_STATUS_LABELS[t.status]}</Badge>
                         <span className={cn('w-24 text-right text-xs', late ? 'font-medium text-rose-600' : 'text-slate-500')}>
-                          {relativeDay(t.dueAt)}
+                          {t.dueAt ? relativeDay(t.dueAt) : 'No due date'}
                         </span>
                       </li>
                     );
@@ -240,7 +294,7 @@ export function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Recent activity">
+        <Card title="Recent activity" action={<SourceTag source="demo" />}>
           {activity.length === 0 ? (
             <EmptyState title="No activity yet" />
           ) : (

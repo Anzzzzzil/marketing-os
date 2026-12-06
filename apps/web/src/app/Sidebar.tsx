@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { navFor, type NavItem } from '@mos/shared';
+import { BUILT_THROUGH_PHASE, navFor, type NavItem } from '@mos/shared';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/cn';
 import { NAV_ICONS } from './nav-icons';
@@ -53,7 +53,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                       >
                         <Icon size={17} aria-hidden />
                         <span className="flex-1">{item.label}</span>
-                        {item.phase > 1 && (
+                        {item.phase > BUILT_THROUGH_PHASE && (
                           <span className="text-[10px] text-slate-500" title={`Built in phase ${item.phase}`}>
                             P{item.phase}
                           </span>

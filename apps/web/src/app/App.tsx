@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
-import { NAV_ITEMS, findNavItem } from '@mos/shared';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BUILT_THROUGH_PHASE, NAV_ITEMS, findNavItem } from '@mos/shared';
 import { SessionProvider } from '../lib/session';
 import { AppShell } from './AppShell';
 import { RequireAuth, RequirePermission } from './guards';
@@ -7,12 +9,16 @@ import { LoginPage } from '../features/auth/LoginPage';
 import { OverviewPage } from '../features/overview/OverviewPage';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { ComingSoonPage } from '../features/ComingSoonPage';
+import { TasksPage } from '../features/tasks/TasksPage';
+import { TaskDetailPage } from '../features/tasks/TaskDetailPage';
 import { EmptyState } from '../components/ui';
 
 function AppRoutes() {
   const overview = findNavItem('overview');
   const settings = findNavItem('settings');
-  const later = NAV_ITEMS.filter((i) => i.phase > 1);
+  const tasks = findNavItem('tasks');
+  // Modules built so far get real pages; the rest show their roadmap phase.
+  const later = NAV_ITEMS.filter((i) => i.phase > BUILT_THROUGH_PHASE);
 
   return (
     <Routes>
@@ -40,6 +46,22 @@ function AppRoutes() {
             </RequirePermission>
           }
         />
+        <Route
+          path="tasks"
+          element={
+            <RequirePermission anyOf={tasks.anyOf}>
+              <TasksPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="tasks/:taskId"
+          element={
+            <RequirePermission anyOf={tasks.anyOf}>
+              <TaskDetailPage />
+            </RequirePermission>
+          }
+        />
         {later.map((item) => (
           <Route
             key={item.key}
@@ -61,11 +83,21 @@ function AppRoutes() {
 export function App({ initialPath }: { initialPath?: string }) {
   const Router = initialPath ? MemoryRouter : BrowserRouter;
   const routerProps = initialPath ? { initialEntries: [initialPath] } : {};
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { staleTime: 15_000, refetchOnWindowFocus: true, retry: initialPath ? false : 1 },
+        },
+      }),
+  );
   return (
-    <SessionProvider>
-      <Router {...routerProps}>
-        <AppRoutes />
-      </Router>
-    </SessionProvider>
+    <QueryClientProvider client={queryClient}>
+      <SessionProvider>
+        <Router {...routerProps}>
+          <AppRoutes />
+        </Router>
+      </SessionProvider>
+    </QueryClientProvider>
   );
 }

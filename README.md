@@ -2,9 +2,25 @@
 
 Social media command center for Instagram, Facebook Pages and YouTube: content planning, team tasks, targets, a unified comment inbox and a Claude marketing assistant.
 
-**Status: Phase 1 (Foundation) complete.** Everything shown on screen is clearly labelled sample data until Supabase and the social platforms are connected.
+**Status: Phase 2 (Team operations) complete.** Social and analytics numbers are clearly labelled sample data until Supabase and the social platforms are connected.
 
-## What's in Phase 1
+## What's in Phase 2 - Team operations
+
+- **Tasks & Team** page with three views: a **Board** (one column per status, scrolls sideways on phones), a **List** (table on desktop, cards on phones) and **Workload** (managers only)
+- Filters: search, status, assignee, priority, platform, "assigned to me only" - kept in the URL so filtered views can be bookmarked
+- **Create and edit tasks** (managers): title, brief, acceptance criteria, assignee, reviewer, collaborators, platform, priority, start/due dates, planned effort
+- **Task page** with status buttons that only show the moves *you* are allowed to make: Start work → Submit for review → Approve / Request changes → Mark complete, plus Blocked / Unblock
+- **Change requests need a note**, which goes to the assignee and into the discussion
+- **Proof of work**: upload files up to 25 MB (images, video, PDF, Office, ZIP, text) or add links (Drive, Canva…); files open through 60-second single-use links
+- **Discussion** thread and a full **history** of every change
+- **Progress** slider for the assignee (a guide only - status is what counts)
+- **Notifications** bell: assigned to you, submitted for your review, changes requested, approved, new comments
+- **Workload** view: open, overdue, in review, blocked, planned hours, completed, on-time rate (by first submission) and revisions per person - deliberately no combined score or ranking
+- Overview now counts overdue tasks and pending approvals from the live task list
+
+Rules enforced on the server **and** in the database: only managers create, edit or reassign tasks; only the assignee (or a manager) moves their task forward; only the reviewer (or a manager) approves or requests changes; people only see tasks they're part of; everyone on a task must be a member of the workspace; viewers can't be given tasks; history, notifications and counters are written by the database and can't be faked by a client.
+
+## What's in Phase 1 - Foundation
 
 - App shell: dark sidebar, workspace switcher, date range, responsive mobile menu
 - Sign-in: demo mode (pick a sample team member) or real Supabase email login
@@ -19,8 +35,8 @@ Social media command center for Instagram, Facebook Pages and YouTube: content p
 
 ```
 apps/web/            React + Vite + TypeScript + Tailwind (the app people use)
-apps/api/            Node + Fastify API (permissions, later: OAuth, Claude, publishing)
-packages/shared/     Roles, permissions, task workflow, navigation - shared by web and API
+apps/api/            Node + Fastify API: permissions, tasks, files, notifications (later: OAuth, Claude, publishing)
+packages/shared/     Roles, permissions, task workflow + validation, demo directory - shared by web and API
 supabase/migrations/ Database tables + security policies
 supabase/seed.sql    Demo workspace and brand profile
 supabase/tests/      Database security check (runs on an in-memory Postgres)
@@ -33,18 +49,19 @@ Needs **Node.js 22.12 or newer** (check with `node -v`).
 ```bash
 npm install
 copy .env.example .env      # Windows   (macOS/Linux: cp .env.example .env)
-npm run dev                 # web app  -> http://localhost:5173
-npm run dev:api             # API      -> http://localhost:8787/api/health   (second terminal)
+npm run dev                 # starts the API and the web app together -> http://localhost:5173
 ```
 
-With the default `.env` you are in demo mode: choose any sample team member on the sign-in screen to see that role's view.
+With the default `.env` you are in demo mode: choose any sample team member on the sign-in screen to see that role's view. Demo data lives in the API's memory, so it resets each time you restart `npm run dev`.
+
+To run them separately: `npm run dev:api` and `npm run dev:web` in two terminals.
 
 ## Checks
 
 ```bash
 npm run typecheck   # TypeScript, all packages
 npm run lint        # ESLint
-npm run test        # unit + API + UI tests (Vitest)
+npm run test        # shared logic, API and UI tests (Vitest) - the UI tests run against the real API code
 npm run test:db     # database security rules (in-memory Postgres)
 npm run check       # all of the above
 ```
@@ -52,7 +69,7 @@ npm run check       # all of the above
 ## Connecting Supabase (when ready)
 
 1. Create a project at supabase.com.
-2. Install the Supabase CLI, then link and push the schema:
+2. Install the Supabase CLI, then link and push the schema (this also creates the private `task-files` storage bucket):
    ```bash
    npx supabase login
    npx supabase link --project-ref <your-project-ref>
@@ -71,14 +88,16 @@ Permissions are enforced in three independent places:
 2. **API** looks up the user's role on every request and checks it against `packages/shared/src/roles.ts`.
 3. **Database** row-level security and triggers apply the same rules even if someone bypasses the API.
 
-Task workflow: Assigned → In Progress → Submitted → Approved / Needs Revision → Completed (plus Blocked). Only the assignee or a manager can move a task; only the reviewer or a manager can approve or request revisions. Every status change is written to `task_activity` and `audit_logs` by the database.
+Task workflow: Assigned → In Progress → Submitted → Approved / Needs Revision → Completed (plus Blocked). Only the assignee or a manager can move a task; only the reviewer or a manager can approve or request revisions. Every status change is written to `task_activity` and `audit_logs` by the database, and notifications are created by database triggers. Task files live in a private storage bucket readable only by people on the task.
+
+Known limits for now: email/push notifications and automatic due-date reminders arrive with the background worker (Phase 8); in-app notifications refresh every 30 seconds.
 
 ## Roadmap
 
 | Phase | Scope |
 |---|---|
-| 1. Foundation | ✅ This release |
-| 2. Team operations | Tasks board, assignments, comments, uploads, notifications |
+| 1. Foundation | ✅ Done |
+| 2. Team operations | ✅ Done |
 | 3. Content planning | Content Studio, calendar, media library, platform variants |
 | 4. Targets & reports | Company/platform/employee targets, manual metrics, exports |
 | 5. Claude assistant | Ideas, captions, scripts, task proposals - drafts only |

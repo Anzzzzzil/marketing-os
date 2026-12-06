@@ -1,10 +1,20 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import { MAX_ATTACHMENT_BYTES } from '@mos/shared';
 import type { Env } from './env.ts';
 import type { DataStore } from './lib/types.ts';
 import { createDemoStore } from './lib/demo-store.ts';
 import { createSupabaseStore } from './lib/supabase-store.ts';
 import { registerRoutes } from './routes/index.ts';
+
+/** Database error codes raised by our triggers and policies, mapped to HTTP. */
+const DB_ERRORS: Record<string, { status: number; error: string }> = {
+  '42501': { status: 403, error: 'forbidden' }, // insufficient privilege / RLS
+  '22023': { status: 400, error: 'invalid_request' }, // invalid workflow move
+  '23514': { status: 400, error: 'invalid_request' }, // check constraint
+  PGRST116: { status: 404, error: 'not_found' }, // no row (hidden by RLS)
+};
 
 export async function buildServer(env: Env, store?: DataStore): Promise<FastifyInstance> {
   const app = Fastify({
@@ -12,7 +22,12 @@ export async function buildServer(env: Env, store?: DataStore): Promise<FastifyI
     bodyLimit: 1_000_000,
   });
 
-  await app.register(cors, { origin: env.WEB_ORIGIN, credentials: true });
+  await app.register(cors, {
+    origin: env.WEB_ORIGIN,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+  });
+  await app.register(multipart, { limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1, fields: 5 } });
 
   const dataStore =
     store ??
@@ -22,10 +37,18 @@ export async function buildServer(env: Env, store?: DataStore): Promise<FastifyI
 
   await registerRoutes(app, dataStore, { demoMode: env.DEMO_MODE });
 
-  app.setErrorHandler((error, req, reply) => {
+  app.setErrorHandler((error: FastifyError & { dbCode?: string }, req, reply) => {
+    const mapped = error.dbCode ? DB_ERRORS[error.dbCode] : undefined;
+    if (mapped) {
+      return reply.code(mapped.status).send({ error: mapped.error, message: error.message });
+    }
+    if (error.statusCode && error.statusCode < 500) {
+      // Framework errors such as malformed JSON or an oversized upload.
+      return reply.code(error.statusCode).send({ error: 'invalid_request', message: error.message });
+    }
     req.log.error({ err: error }, 'request failed');
     // Never leak internals to the client.
-    reply.code(500).send({ error: 'internal_error', message: 'Something went wrong. It has been logged.' });
+    return reply.code(500).send({ error: 'internal_error', message: 'Something went wrong. It has been logged.' });
   });
 
   return app;

@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { can, isRole, type Permission, type Role } from '@mos/shared';
 import { DEMO_USERS, MEMBERSHIPS, WORKSPACES, type DateRange, type Workspace } from './demo-data';
 import { isDemoMode, supabase } from './supabase';
@@ -111,6 +112,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return { user: null, access: [], activeWorkspaceId: null, loading: true };
   });
   const [dateRange, setDateRange] = useState<DateRange>('30d');
+  const queryClient = useQueryClient();
 
   // Real auth: follow the Supabase session.
   useEffect(() => {
@@ -145,22 +147,31 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const signInDemo = useCallback((userId: string) => {
-    writeStoredDemoUser(userId);
-    setState(demoState(userId));
-  }, []);
+  const signInDemo = useCallback(
+    (userId: string) => {
+      queryClient.clear(); // never show one person's cached data to another
+      writeStoredDemoUser(userId);
+      setState(demoState(userId));
+    },
+    [queryClient],
+  );
 
   const signInWithPassword = useCallback(async (email: string, password: string) => {
     if (!supabase) return 'Supabase is not configured. Use demo mode.';
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return error ? error.message : null;
+    if (error) return error.message;
+    // Hold the app in "loading" until the auth listener has loaded this user's
+    // workspaces, so the sign-in screen doesn't flash back for a moment.
+    setState((s) => (s.user ? s : { ...s, loading: true }));
+    return null;
   }, []);
 
   const signOut = useCallback(async () => {
     writeStoredDemoUser(null);
     if (supabase) await supabase.auth.signOut();
+    queryClient.clear();
     setState({ user: null, access: [], activeWorkspaceId: null, loading: false });
-  }, []);
+  }, [queryClient]);
 
   const switchWorkspace = useCallback((workspaceId: string) => {
     setState((s) =>

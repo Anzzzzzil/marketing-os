@@ -1,64 +1,379 @@
 /**
- * In-memory store used when DEMO_MODE=true. Sample data only.
- * IDs match the web app's demo users so the two line up.
+ * In-memory store used when DEMO_MODE=true. Sample data only - it resets
+ * whenever the API restarts. It reproduces the database's workflow rules
+ * (history, notifications, counters) so demo mode behaves like production.
  */
-import type { TaskStatus } from '@mos/shared';
-import type { AuditEntry, DataStore, Membership, Task } from './types.ts';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  DEMO_MEMBERSHIPS,
+  DEMO_USERS,
+  DEMO_WORKSPACES,
+  demoUser,
+  type AppNotification,
+  type Member,
+  type NotificationKind,
+  type Task,
+  type TaskActivity,
+  type TaskAttachment,
+  type TaskStatus,
+} from '@mos/shared';
+import type { AuditEntry, DataStore, Membership } from './types.ts';
 
-const MEMBERS: Array<{ userId: string } & Membership> = [
-  { userId: 'u-admin', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'super_admin' },
-  { userId: 'u-admin', workspaceId: 'ws-fable', workspaceName: 'Fable Curtains & Blinds', role: 'super_admin' },
-  { userId: 'u-manager', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'marketing_manager' },
-  { userId: 'u-creator', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'content_creator' },
-  { userId: 'u-designer', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'graphic_designer' },
-  { userId: 'u-editor', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'video_editor' },
-  { userId: 'u-exec', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'social_media_executive' },
-  { userId: 'u-viewer', workspaceId: 'ws-simplex', workspaceName: 'Simplex Windows & Doors', role: 'viewer' },
-];
+interface StoredFile {
+  data: Buffer;
+  mimeType: string;
+  name: string;
+}
+
+export interface DemoStore extends DataStore {
+  auditLog: AuditEntry[];
+  /** Demo-only: resolve a short-lived download token. */
+  readFileByToken(token: string): StoredFile | null;
+}
+
+const MANAGER_ROLES = new Set(['super_admin', 'marketing_manager']);
+
+function at(days: number, hour = 10): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  d.setHours(hour, 0, 0, 0);
+  return d.toISOString();
+}
+
+function baseTask(partial: Partial<Task> & Pick<Task, 'id' | 'workspaceId' | 'title'>): Task {
+  return {
+    brief: '',
+    acceptanceCriteria: '',
+    platform: 'internal',
+    assigneeId: null,
+    reviewerId: null,
+    collaboratorIds: [],
+    status: 'assigned',
+    priority: 'medium',
+    progress: null,
+    startAt: null,
+    dueAt: null,
+    plannedEffortHours: null,
+    revisionCount: 0,
+    submittedAt: null,
+    completedAt: null,
+    createdBy: 'u-manager',
+    createdAt: at(-7),
+    updatedAt: at(-1),
+    commentCount: 0,
+    attachmentCount: 0,
+    ...partial,
+  };
+}
 
 function seedTasks(): Task[] {
   return [
-    { id: 't1', workspaceId: 'ws-simplex', title: 'Reel: steel vs aluminium window strength test', assigneeId: 'u-editor', reviewerId: 'u-manager', status: 'in_progress', priority: 'high', dueAt: null },
-    { id: 't2', workspaceId: 'ws-simplex', title: 'Carousel design: 5 window styles', assigneeId: 'u-designer', reviewerId: 'u-manager', status: 'submitted', priority: 'medium', dueAt: null },
-    { id: 't3', workspaceId: 'ws-simplex', title: 'Caption + script: customer site visit', assigneeId: 'u-creator', reviewerId: 'u-manager', status: 'needs_revision', priority: 'medium', dueAt: null },
-    { id: 't4', workspaceId: 'ws-simplex', title: 'YouTube Short: installation time-lapse', assigneeId: 'u-editor', reviewerId: 'u-manager', status: 'assigned', priority: 'low', dueAt: null },
-    { id: 't9', workspaceId: 'ws-fable', title: 'Blinds colour guide carousel', assigneeId: 'u-admin', reviewerId: null, status: 'in_progress', priority: 'medium', dueAt: null },
+    baseTask({
+      id: 't1', workspaceId: 'ws-simplex', title: 'Reel: steel vs aluminium window strength test',
+      brief: 'Side-by-side test showing how our steel frames hold up. 20-30 seconds, vertical.',
+      acceptanceCriteria: '- 9:16, under 30s\n- Logo end card\n- Captions burned in',
+      platform: 'instagram', assigneeId: 'u-editor', reviewerId: 'u-manager', collaboratorIds: ['u-creator'],
+      status: 'in_progress', priority: 'high', progress: 60, startAt: at(-3), dueAt: at(1), plannedEffortHours: 6,
+    }),
+    baseTask({
+      id: 't2', workspaceId: 'ws-simplex', title: 'Carousel design: 5 window styles for Kerala homes',
+      brief: 'Five slides, one window style each, with a short benefit line.',
+      acceptanceCriteria: '- 1080x1350\n- Brand colours only',
+      platform: 'instagram', assigneeId: 'u-designer', reviewerId: 'u-manager',
+      status: 'submitted', priority: 'medium', progress: 100, dueAt: at(0, 18), submittedAt: at(0, 9), plannedEffortHours: 4,
+    }),
+    baseTask({
+      id: 't3', workspaceId: 'ws-simplex', title: 'Caption + script: customer site visit story',
+      brief: 'Script for a 45s reel following a customer through their finished home.',
+      platform: 'instagram', assigneeId: 'u-creator', reviewerId: 'u-manager',
+      status: 'needs_revision', priority: 'medium', progress: 80, dueAt: at(-1), submittedAt: at(-2), revisionCount: 1, plannedEffortHours: 2,
+    }),
+    baseTask({
+      id: 't4', workspaceId: 'ws-simplex', title: 'YouTube Short: installation time-lapse',
+      platform: 'youtube', assigneeId: 'u-editor', reviewerId: 'u-manager',
+      status: 'assigned', priority: 'low', dueAt: at(4), plannedEffortHours: 3,
+    }),
+    baseTask({
+      id: 't5', workspaceId: 'ws-simplex', title: 'Reply to pending price enquiries',
+      brief: 'Use approved templates. Do not quote prices in public replies.',
+      platform: 'internal', assigneeId: 'u-exec', reviewerId: 'u-manager',
+      status: 'in_progress', priority: 'urgent', progress: 30, dueAt: at(-2),
+    }),
+    baseTask({
+      id: 't6', workspaceId: 'ws-simplex', title: 'Facebook post: monsoon-proof windows',
+      platform: 'facebook', assigneeId: 'u-creator', reviewerId: 'u-manager',
+      status: 'approved', priority: 'medium', progress: 100, dueAt: at(2), submittedAt: at(-1),
+    }),
+    baseTask({
+      id: 't7', workspaceId: 'ws-simplex', title: 'Thumbnail set for project walkthrough',
+      brief: 'Blocked until the walkthrough video is final.',
+      platform: 'youtube', assigneeId: 'u-designer', reviewerId: 'u-manager',
+      status: 'blocked', priority: 'high', dueAt: at(-3),
+    }),
+    baseTask({
+      id: 't8', workspaceId: 'ws-simplex', title: 'Weekly comment report',
+      platform: 'internal', assigneeId: 'u-exec', reviewerId: 'u-manager',
+      status: 'completed', priority: 'low', progress: 100, dueAt: at(-4), submittedAt: at(-5), completedAt: at(-4, 15),
+    }),
+    baseTask({
+      id: 't9', workspaceId: 'ws-fable', title: 'Blinds colour guide carousel', createdBy: 'u-admin',
+      platform: 'instagram', assigneeId: 'u-admin', status: 'in_progress', priority: 'medium', progress: 20, dueAt: at(3),
+    }),
   ];
 }
 
-export function createDemoStore(): DataStore & { auditLog: AuditEntry[] } {
+export function createDemoStore(): DemoStore {
   const tasks = seedTasks();
+  const activity: TaskActivity[] = [];
+  const attachments: Array<TaskAttachment & { workspaceId: string; file?: StoredFile }> = [];
+  const notifications: AppNotification[] = [];
   const auditLog: AuditEntry[] = [];
-  const knownUsers = new Set(MEMBERS.map((m) => m.userId));
+  const downloadTokens = new Map<string, { attachmentId: string; expires: number }>();
+  const knownUsers = new Set(DEMO_USERS.map((u) => u.id));
+
+  const name = (id: string | null) => (id && demoUser(id)?.name) || 'Someone';
+  const memberOf = (ws: string, userId: string) => DEMO_MEMBERSHIPS.some((m) => m.workspaceId === ws && m.userId === userId);
+
+  function log(task: Task, entry: Partial<TaskActivity> & Pick<TaskActivity, 'event'>, actorId: string | null) {
+    const row: TaskActivity = {
+      id: randomUUID(),
+      taskId: task.id,
+      actorId,
+      comment: null,
+      fromStatus: null,
+      toStatus: null,
+      detail: {},
+      createdAt: new Date().toISOString(),
+      ...entry,
+    };
+    activity.push(row);
+    return row;
+  }
+
+  function notify(ws: string, userId: string | null, kind: NotificationKind, task: Task, actorId: string, message: string) {
+    if (!userId || userId === actorId || !memberOf(ws, userId)) return;
+    notifications.push({
+      id: randomUUID(), workspaceId: ws, userId, kind, taskId: task.id, actorId, message,
+      readAt: null, createdAt: new Date().toISOString(),
+    });
+  }
+
+  // Seed some history so the demo has something to show.
+  const t2 = tasks.find((t) => t.id === 't2')!;
+  const t3 = tasks.find((t) => t.id === 't3')!;
+  log(t2, { event: 'created', createdAt: at(-6) }, 'u-manager');
+  log(t2, { event: 'status_changed', fromStatus: 'assigned', toStatus: 'in_progress', createdAt: at(-3) }, 'u-designer');
+  log(t2, { event: 'status_changed', fromStatus: 'in_progress', toStatus: 'submitted', createdAt: at(0, 9) }, 'u-designer');
+  log(t3, { event: 'status_changed', fromStatus: 'submitted', toStatus: 'needs_revision', comment: 'Open with the customer quote, not the product shot.', createdAt: at(-1, 16) }, 'u-manager');
+  log(t3, { event: 'comment', comment: 'Got it - reworking the first 5 seconds today.', createdAt: at(-1, 17) }, 'u-creator');
+  t3.commentCount = 1;
+  attachments.push({
+    id: randomUUID(), workspaceId: 'ws-simplex', taskId: 't2', kind: 'link', name: 'Canva draft (sample link)',
+    url: 'https://www.canva.com/', mimeType: null, sizeBytes: null, uploadedBy: 'u-designer', createdAt: at(0, 9),
+  });
+  t2.attachmentCount = 1;
+  notifications.push({
+    id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-manager', kind: 'task_submitted', taskId: 't2', actorId: 'u-designer',
+    message: 'Fathima Rasheed submitted "Carousel design: 5 window styles for Kerala homes" for review', readAt: null, createdAt: at(0, 9),
+  });
+  notifications.push({
+    id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-creator', kind: 'revision_requested', taskId: 't3', actorId: 'u-manager',
+    message: 'Meera Nair requested changes on "Caption + script: customer site visit story": Open with the customer quote, not the product shot.',
+    readAt: null, createdAt: at(-1, 16),
+  });
+
+  const touch = (t: Task) => {
+    t.updatedAt = new Date().toISOString();
+  };
 
   return {
     auditLog,
-    async authenticate({ demoUser }) {
-      return demoUser && knownUsers.has(demoUser) ? { userId: demoUser } : null;
+
+    async authenticate({ demoUser: id }) {
+      return id && knownUsers.has(id) ? { userId: id } : null;
     },
-    async memberships(userId) {
-      return MEMBERS.filter((m) => m.userId === userId).map(({ workspaceId, workspaceName, role }) => ({
-        workspaceId,
-        workspaceName,
-        role,
-      }));
+
+    async memberships(userId): Promise<Membership[]> {
+      return DEMO_MEMBERSHIPS.filter((m) => m.userId === userId).flatMap((m) => {
+        const ws = DEMO_WORKSPACES.find((w) => w.id === m.workspaceId);
+        return ws ? [{ workspaceId: ws.id, workspaceName: ws.name, role: m.role }] : [];
+      });
     },
-    async listTasks(workspaceId, { assigneeId }) {
-      return tasks
-        .filter((t) => t.workspaceId === workspaceId)
-        .filter((t) => (assigneeId ? t.assigneeId === assigneeId : true))
-        .map((t) => ({ ...t }));
+
+    async members(workspaceId): Promise<Member[]> {
+      return DEMO_MEMBERSHIPS.filter((m) => m.workspaceId === workspaceId).flatMap((m) => {
+        const u = demoUser(m.userId);
+        return u ? [{ userId: u.id, name: u.name, email: u.email, initials: u.initials, role: m.role }] : [];
+      });
     },
+
+    async listTasks(workspaceId) {
+      return tasks.filter((t) => t.workspaceId === workspaceId).map((t) => structuredClone(t));
+    },
+
     async getTask(workspaceId, taskId) {
       const t = tasks.find((x) => x.id === taskId && x.workspaceId === workspaceId);
-      return t ? { ...t } : null;
+      return t ? structuredClone(t) : null;
     },
-    async updateTaskStatus(task, status: TaskStatus) {
-      const t = tasks.find((x) => x.id === task.id);
-      if (!t) throw new Error('Task disappeared');
+
+    async createTask(workspaceId, input, actor) {
+      const now = new Date().toISOString();
+      const task = baseTask({
+        ...input,
+        id: `t-${randomUUID().slice(0, 8)}`,
+        workspaceId,
+        createdBy: actor.userId,
+        createdAt: now,
+        updatedAt: now,
+        status: 'assigned',
+      });
+      tasks.push(task);
+      log(task, { event: 'created' }, actor.userId);
+      notify(workspaceId, task.assigneeId, 'task_assigned', task, actor.userId, `${name(actor.userId)} assigned you "${task.title}"`);
+      return structuredClone(task);
+    },
+
+    async updateTask(current, patch, actor) {
+      const t = tasks.find((x) => x.id === current.id)!;
+      const changed: string[] = [];
+      const labels: Record<string, string> = {
+        title: 'title', brief: 'brief', acceptanceCriteria: 'acceptance criteria', platform: 'platform',
+        priority: 'priority', startAt: 'start date', dueAt: 'due date', reviewerId: 'reviewer',
+        collaboratorIds: 'collaborators', plannedEffortHours: 'planned effort', progress: 'progress',
+      };
+      const previousAssignee = t.assigneeId;
+      for (const [key, value] of Object.entries(patch) as Array<[keyof Task, unknown]>) {
+        if (JSON.stringify(t[key]) === JSON.stringify(value)) continue;
+        (t as unknown as Record<string, unknown>)[key] = value;
+        if (labels[key]) changed.push(labels[key]);
+      }
+      if (t.assigneeId !== previousAssignee) {
+        log(t, { event: 'assigned', detail: { from: previousAssignee, to: t.assigneeId } }, actor.userId);
+        notify(t.workspaceId, t.assigneeId, 'task_assigned', t, actor.userId, `${name(actor.userId)} assigned you "${t.title}"`);
+      }
+      if (changed.length) log(t, { event: 'updated', detail: { fields: changed } }, actor.userId);
+      touch(t);
+      return structuredClone(t);
+    },
+
+    async changeStatus(current, status: TaskStatus, note, actor) {
+      const t = tasks.find((x) => x.id === current.id)!;
+      const from = t.status;
       t.status = status;
-      return { ...t };
+      if (status === 'needs_revision') t.revisionCount += 1;
+      if (status === 'submitted' && !t.submittedAt) t.submittedAt = new Date().toISOString();
+      if (status === 'completed') {
+        t.completedAt = new Date().toISOString();
+        t.progress = 100;
+      }
+      log(t, { event: 'status_changed', fromStatus: from, toStatus: status, comment: note ?? null }, actor.userId);
+      const who = name(actor.userId);
+      if (status === 'submitted') {
+        const reviewers = t.reviewerId
+          ? [t.reviewerId]
+          : DEMO_MEMBERSHIPS.filter((m) => m.workspaceId === t.workspaceId && MANAGER_ROLES.has(m.role)).map((m) => m.userId);
+        for (const r of reviewers) notify(t.workspaceId, r, 'task_submitted', t, actor.userId, `${who} submitted "${t.title}" for review`);
+      } else if (status === 'needs_revision') {
+        notify(t.workspaceId, t.assigneeId, 'revision_requested', t, actor.userId, `${who} requested changes on "${t.title}": ${(note ?? '').slice(0, 140)}`);
+      } else if (status === 'approved') {
+        notify(t.workspaceId, t.assigneeId, 'task_approved', t, actor.userId, `${who} approved "${t.title}"`);
+      }
+      touch(t);
+      return structuredClone(t);
     },
+
+    async activity(task) {
+      return activity.filter((a) => a.taskId === task.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+
+    async addComment(task, body, actor) {
+      const t = tasks.find((x) => x.id === task.id)!;
+      const row = log(t, { event: 'comment', comment: body }, actor.userId);
+      t.commentCount += 1;
+      const people = new Set([t.assigneeId, t.reviewerId, ...t.collaboratorIds]);
+      for (const p of people) {
+        notify(t.workspaceId, p, 'task_comment', t, actor.userId, `${name(actor.userId)} commented on "${t.title}": ${body.slice(0, 140)}`);
+      }
+      return row;
+    },
+
+    async attachments(task) {
+      return attachments
+        .filter((a) => a.taskId === task.id)
+        .map(({ file: _file, workspaceId: _ws, ...a }) => a);
+    },
+
+    async getAttachment(workspaceId, attachmentId) {
+      const a = attachments.find((x) => x.id === attachmentId && x.workspaceId === workspaceId);
+      if (!a) return null;
+      const { file: _file, workspaceId: _ws, ...rest } = a;
+      return rest;
+    },
+
+    async addLink(task, link, actor) {
+      const t = tasks.find((x) => x.id === task.id)!;
+      const row = {
+        id: randomUUID(), workspaceId: t.workspaceId, taskId: t.id, kind: 'link' as const, name: link.name, url: link.url,
+        mimeType: null, sizeBytes: null, uploadedBy: actor.userId, createdAt: new Date().toISOString(),
+      };
+      attachments.push(row);
+      t.attachmentCount += 1;
+      log(t, { event: 'file_added', detail: { name: link.name, kind: 'link' } }, actor.userId);
+      const { workspaceId: _ws, ...rest } = row;
+      return rest;
+    },
+
+    async addFile(task, file, actor) {
+      const t = tasks.find((x) => x.id === task.id)!;
+      const row = {
+        id: randomUUID(), workspaceId: t.workspaceId, taskId: t.id, kind: 'file' as const, name: file.name, url: null,
+        mimeType: file.mimeType, sizeBytes: file.data.length, uploadedBy: actor.userId, createdAt: new Date().toISOString(),
+        file: { data: file.data, mimeType: file.mimeType, name: file.name },
+      };
+      attachments.push(row);
+      t.attachmentCount += 1;
+      log(t, { event: 'file_added', detail: { name: file.name, kind: 'file' } }, actor.userId);
+      const { file: _f, workspaceId: _ws, ...rest } = row;
+      return rest;
+    },
+
+    async fileAccess(attachment) {
+      const token = randomBytes(24).toString('base64url');
+      downloadTokens.set(token, { attachmentId: attachment.id, expires: Date.now() + 60_000 });
+      return { url: `/api/files/${token}` };
+    },
+
+    readFileByToken(token) {
+      const entry = downloadTokens.get(token);
+      if (!entry || entry.expires < Date.now()) return null;
+      downloadTokens.delete(token); // single use
+      return attachments.find((a) => a.id === entry.attachmentId)?.file ?? null;
+    },
+
+    async deleteAttachment(attachment) {
+      const i = attachments.findIndex((a) => a.id === attachment.id);
+      if (i >= 0) {
+        attachments.splice(i, 1);
+        const t = tasks.find((x) => x.id === attachment.taskId);
+        if (t) t.attachmentCount = Math.max(0, t.attachmentCount - 1);
+      }
+    },
+
+    async notifications(workspaceId, actor) {
+      return notifications
+        .filter((n) => n.workspaceId === workspaceId && n.userId === actor.userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 50);
+    },
+
+    async markNotificationsRead(workspaceId, ids, actor) {
+      const now = new Date().toISOString();
+      for (const n of notifications) {
+        if (n.workspaceId !== workspaceId || n.userId !== actor.userId || n.readAt) continue;
+        if (ids === 'all' || ids.includes(n.id)) n.readAt = now;
+      }
+    },
+
     async audit(entry) {
       auditLog.push(entry);
     },

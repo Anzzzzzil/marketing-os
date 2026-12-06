@@ -7,6 +7,14 @@ import {
   targetProgress,
   type TransitionActor,
 } from '../src/index.ts';
+import {
+  computeWorkload,
+  isOverdue,
+  StatusChangeSchema,
+  TaskCreateSchema,
+  LinkAttachmentSchema,
+  type Task,
+} from '../src/index.ts';
 
 const actor = (role: TransitionActor['role'], extra: Partial<TransitionActor> = {}): TransitionActor => ({
   role,
@@ -95,5 +103,67 @@ describe('targetProgress', () => {
     expect(targetProgress(300, 200)).toBe(100);
     expect(targetProgress(null, 200)).toBeNull();
     expect(targetProgress(10, 0)).toBeNull();
+  });
+});
+
+
+const NOW = new Date('2027-01-10T12:00:00Z').getTime();
+const mk = (p: Partial<Task>): Task => ({
+  id: 'x', workspaceId: 'w', title: 't', brief: '', acceptanceCriteria: '', platform: 'internal',
+  assigneeId: 'a', reviewerId: null, collaboratorIds: [], status: 'in_progress', priority: 'medium',
+  progress: null, startAt: null, dueAt: null, plannedEffortHours: null, revisionCount: 0,
+  submittedAt: null, completedAt: null, createdBy: null, createdAt: '', updatedAt: '',
+  commentCount: 0, attachmentCount: 0, ...p,
+});
+
+describe('isOverdue', () => {
+  it('flags late work still with the assignee', () => {
+    expect(isOverdue(mk({ dueAt: '2027-01-09T00:00:00Z' }), NOW)).toBe(true);
+    expect(isOverdue(mk({ dueAt: '2027-01-09T00:00:00Z', status: 'needs_revision' }), NOW)).toBe(true);
+  });
+
+  it('does not blame the assignee once work is submitted or done', () => {
+    for (const status of ['submitted', 'approved', 'completed'] as const) {
+      expect(isOverdue(mk({ dueAt: '2027-01-09T00:00:00Z', status }), NOW)).toBe(false);
+    }
+    expect(isOverdue(mk({ dueAt: null }), NOW)).toBe(false);
+  });
+});
+
+describe('computeWorkload', () => {
+  it('measures on-time delivery by first submission, not approval', () => {
+    const rows = computeWorkload(
+      [
+        mk({ status: 'completed', dueAt: '2027-01-05T00:00:00Z', submittedAt: '2027-01-04T00:00:00Z', completedAt: '2027-01-08T00:00:00Z' }),
+        mk({ status: 'completed', dueAt: '2027-01-05T00:00:00Z', submittedAt: '2027-01-06T00:00:00Z', completedAt: '2027-01-07T00:00:00Z', revisionCount: 2 }),
+        mk({ status: 'in_progress', dueAt: '2027-01-01T00:00:00Z', plannedEffortHours: 3 }),
+        mk({ status: 'submitted' }),
+        mk({ assigneeId: 'b', status: 'blocked' }),
+      ],
+      ['a', 'b', 'c'],
+      { now: NOW, since: 0 },
+    );
+    expect(rows[0]).toMatchObject({ open: 2, overdue: 1, awaitingReview: 1, completed: 2, onTimeRate: 50, revisions: 2, plannedHoursOpen: 3 });
+    expect(rows[1]).toMatchObject({ open: 1, blocked: 1, onTimeRate: null });
+    expect(rows[2]).toMatchObject({ open: 0, completed: 0 });
+  });
+});
+
+describe('request schemas', () => {
+  it('fills task defaults and trims the title', () => {
+    const v = TaskCreateSchema.parse({ title: '  Reel  ' });
+    expect(v).toMatchObject({ title: 'Reel', priority: 'medium', platform: 'internal', collaboratorIds: [] });
+  });
+
+  it('requires a note for revision requests only', () => {
+    expect(StatusChangeSchema.safeParse({ status: 'needs_revision' }).success).toBe(false);
+    expect(StatusChangeSchema.safeParse({ status: 'needs_revision', note: 'Fix logo' }).success).toBe(true);
+    expect(StatusChangeSchema.safeParse({ status: 'submitted' }).success).toBe(true);
+  });
+
+  it('only accepts http(s) links', () => {
+    expect(LinkAttachmentSchema.safeParse({ name: 'x', url: 'https://a.com' }).success).toBe(true);
+    expect(LinkAttachmentSchema.safeParse({ name: 'x', url: 'javascript:alert(1)' }).success).toBe(false);
+    expect(LinkAttachmentSchema.safeParse({ name: 'x', url: 'ftp://a.com' }).success).toBe(false);
   });
 });

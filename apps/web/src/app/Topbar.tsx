@@ -3,6 +3,7 @@ import { ROLE_LABELS } from '@mos/shared';
 import { useSession } from '../lib/session';
 import type { DateRange } from '../lib/demo-data';
 import { Avatar, Badge, Button } from '../components/ui';
+import { NotificationsBell } from './NotificationsBell';
 
 const RANGES: Array<{ value: DateRange; label: string }> = [
   { value: '7d', label: 'Last 7 days' },
@@ -61,8 +62,9 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
             <Badge tone="brand">{ROLE_LABELS[role]}</Badge>
           </span>
         )}
+        {workspace && <NotificationsBell />}
         {user && (
-          <span className="flex items-center gap-2">
+          <span className="hidden items-center gap-2 sm:flex">
             <Avatar initials={user.initials} />
             <span className="hidden text-sm font-medium text-slate-800 lg:inline">{user.name}</span>
           </span>

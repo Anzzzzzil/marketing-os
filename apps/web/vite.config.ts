@@ -8,8 +8,10 @@ export default defineConfig({
   envDir: '../..',
   server: {
     port: 5173,
-    proxy: {
-      '/api': 'http://localhost:8787',
-    },
+    proxy: { '/api': 'http://localhost:8787' },
+  },
+  preview: {
+    port: 4173,
+    proxy: { '/api': 'http://localhost:8787' },
   },
 });

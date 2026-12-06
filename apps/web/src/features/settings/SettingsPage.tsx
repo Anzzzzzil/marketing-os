@@ -1,18 +1,14 @@
 import { ROLE_LABELS, ROLE_PERMISSIONS, ROLES } from '@mos/shared';
 import { useSession } from '../../lib/session';
-import { DEMO_USERS, MEMBERSHIPS } from '../../lib/demo-data';
-import { Avatar, Badge, Card, PageHeader } from '../../components/ui';
+import { useMembers } from '../../lib/queries';
+import { errorMessage } from '../../lib/api';
+import { Avatar, Badge, Card, ErrorState, PageHeader, Spinner } from '../../components/ui';
 
 export function SettingsPage() {
   const { workspace, demoMode, can } = useSession();
+  const membersQuery = useMembers();
   if (!workspace) return null;
-
-  const members = demoMode
-    ? MEMBERSHIPS.filter((m) => m.workspaceId === workspace.id).flatMap((m) => {
-        const u = DEMO_USERS.find((d) => d.id === m.userId);
-        return u ? [{ user: u, role: m.role }] : [];
-      })
-    : [];
+  const members = membersQuery.data ?? [];
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -43,18 +39,20 @@ export function SettingsPage() {
           ) : undefined
         }
       >
-        {members.length === 0 ? (
-          <p className="text-sm text-slate-500">Member management loads from Supabase once it is connected.</p>
+        {membersQuery.isLoading ? (
+          <Spinner label="Loading members…" />
+        ) : membersQuery.error ? (
+          <ErrorState message={errorMessage(membersQuery.error)} onRetry={() => void membersQuery.refetch()} />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {members.map(({ user, role }) => (
-              <li key={user.id} className="flex items-center gap-3 py-2.5">
-                <Avatar initials={user.initials} />
-                <div className="flex-1">
-                  <p className="text-sm font-medium text-slate-800">{user.name}</p>
-                  <p className="text-xs text-slate-500">{user.email}</p>
+            {members.map((m) => (
+              <li key={m.userId} className="flex flex-wrap items-center gap-3 py-2.5">
+                <Avatar initials={m.initials} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-slate-800">{m.name}</p>
+                  <p className="truncate text-xs text-slate-500">{m.email}</p>
                 </div>
-                <Badge tone="brand">{ROLE_LABELS[role]}</Badge>
+                <Badge tone="brand">{ROLE_LABELS[m.role]}</Badge>
               </li>
             ))}
           </ul>
@@ -62,7 +60,7 @@ export function SettingsPage() {
       </Card>
 
       <Card title="What each role can do">
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="text-xs text-slate-500">

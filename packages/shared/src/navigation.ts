@@ -26,6 +26,9 @@ export interface NavItem {
   group: 'main' | 'content' | 'community' | 'team' | 'system';
 }
 
+/** Modules up to this roadmap phase have working screens. */
+export const BUILT_THROUGH_PHASE = 2;
+
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'overview', label: 'Overview', path: '/', anyOf: ['content:view', 'tasks:view_own'], phase: 1, group: 'main' },
   { key: 'accounts', label: 'Social Accounts', path: '/accounts', anyOf: ['integrations:manage', 'publishing:manage'], phase: 6, group: 'main' },
