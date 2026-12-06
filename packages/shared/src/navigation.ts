@@ -27,13 +27,13 @@ export interface NavItem {
 }
 
 /** Modules up to this roadmap phase have working screens. */
-export const BUILT_THROUGH_PHASE = 2;
+export const BUILT_THROUGH_PHASE = 3;
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'overview', label: 'Overview', path: '/', anyOf: ['content:view', 'tasks:view_own'], phase: 1, group: 'main' },
   { key: 'accounts', label: 'Social Accounts', path: '/accounts', anyOf: ['integrations:manage', 'publishing:manage'], phase: 6, group: 'main' },
   { key: 'calendar', label: 'Content Calendar', path: '/calendar', anyOf: ['content:view'], phase: 3, group: 'content' },
-  { key: 'studio', label: 'Content Studio', path: '/studio', anyOf: ['content:create', 'content:approve'], phase: 3, group: 'content' },
+  { key: 'studio', label: 'Content Studio', path: '/studio', anyOf: ['content:create', 'content:approve', 'publishing:manage'], phase: 3, group: 'content' },
   { key: 'publishing', label: 'Publishing Queue', path: '/publishing', anyOf: ['publishing:manage'], phase: 8, group: 'content' },
   { key: 'inbox', label: 'Social Inbox', path: '/inbox', anyOf: ['inbox:view'], phase: 7, group: 'community' },
   { key: 'templates', label: 'Reply Templates', path: '/templates', anyOf: ['templates:manage', 'templates:use'], phase: 7, group: 'community' },

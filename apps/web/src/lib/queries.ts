@@ -93,6 +93,8 @@ function useInvalidateTaskData() {
     void qc.invalidateQueries({ queryKey: keys.allTasks(workspaceId) });
     void qc.invalidateQueries({ queryKey: ['workload', workspaceId] });
     void qc.invalidateQueries({ queryKey: ['notifications', workspaceId] });
+    // Production tasks appear on their content item's page too.
+    void qc.invalidateQueries({ queryKey: ['content', workspaceId] });
     if (taskId) void qc.invalidateQueries({ queryKey: keys.task(workspaceId, taskId) });
   };
 }

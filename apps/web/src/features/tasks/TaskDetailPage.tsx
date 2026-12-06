@@ -177,8 +177,16 @@ function TaskDetail({
         )}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="space-y-6 lg:col-span-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="min-w-0 space-y-6 lg:col-span-2">
+          {task.contentId && (
+            <Link
+              to={`/studio/${task.contentId}`}
+              className="flex items-center gap-2 rounded-xl border border-brand-100 bg-brand-50 px-4 py-3 text-sm text-brand-800 hover:bg-brand-100"
+            >
+              <ExternalLink size={15} aria-hidden /> Production task for a content item. Open the content
+            </Link>
+          )}
           <Card title="Brief">
             {task.brief ? (
               <p className="text-sm whitespace-pre-wrap text-slate-700">{task.brief}</p>
@@ -213,7 +221,7 @@ function TaskDetail({
           </Card>
         </div>
 
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <Card title="Status">
             <div className="space-y-3">
               <StatusBadge status={task.status} />

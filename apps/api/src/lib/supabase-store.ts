@@ -16,11 +16,12 @@ import {
   type TaskUpdateInput,
 } from '@mos/shared';
 import type { Actor, DataStore, Membership } from './types.ts';
+import { createSupabaseContent } from './supabase-content.ts';
 
 const BUCKET = 'task-files';
 
 const TASK_COLUMNS =
-  'id, workspace_id, title, brief, acceptance_criteria, platform, assignee_id, reviewer_id, collaborator_ids, status, priority, progress, start_at, due_at, planned_effort_hours, revision_count, submitted_at, completed_at, created_by, created_at, updated_at, comment_count, attachment_count';
+  'id, workspace_id, content_id, title, brief, acceptance_criteria, platform, assignee_id, reviewer_id, collaborator_ids, status, priority, progress, start_at, due_at, planned_effort_hours, revision_count, submitted_at, completed_at, created_by, created_at, updated_at, comment_count, attachment_count';
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
@@ -30,6 +31,7 @@ function toTask(r: Row): Task {
   return {
     id: String(r.id),
     workspaceId: String(r.workspace_id),
+    contentId: str(r.content_id),
     title: String(r.title),
     brief: String(r.brief ?? ''),
     acceptanceCriteria: String(r.acceptance_criteria ?? ''),
@@ -122,6 +124,8 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
   };
 
   return {
+    ...createSupabaseContent(db),
+
     async authenticate({ bearer }) {
       if (!bearer) return null;
       const { data, error } = await base.auth.getUser(bearer);
@@ -193,6 +197,7 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
             start_at: input.startAt,
             due_at: input.dueAt,
             planned_effort_hours: input.plannedEffortHours,
+            content_id: input.contentId,
           })
           .select(TASK_COLUMNS)
           .single(),
@@ -314,7 +319,7 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
       const data = must(
         await db(actor)
           .from('notifications')
-          .select('id, workspace_id, user_id, kind, task_id, actor_id, message, read_at, created_at')
+          .select('id, workspace_id, user_id, kind, task_id, content_id, actor_id, message, read_at, created_at')
           .eq('workspace_id', workspaceId)
           .eq('user_id', actor.userId)
           .order('created_at', { ascending: false })
@@ -326,6 +331,7 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
         userId: String(r.user_id),
         kind: r.kind as AppNotification['kind'],
         taskId: str(r.task_id),
+        contentId: str(r.content_id),
         actorId: str(r.actor_id),
         message: String(r.message),
         readAt: str(r.read_at),

@@ -88,6 +88,7 @@ export async function registerTaskRoutes(app: FastifyInstance, store: DataStore,
       .filter((t) => (query.priority ? t.priority === query.priority : true))
       .filter((t) => (query.platform ? t.platform === query.platform : true))
       .filter((t) => (query.assigneeId ? t.assigneeId === query.assigneeId : true))
+      .filter((t) => (query.contentId ? t.contentId === query.contentId : true))
       .filter((t) => (q ? `${t.title} ${t.brief}`.toLowerCase().includes(q) : true));
     return { tasks };
   });
@@ -98,6 +99,9 @@ export async function registerTaskRoutes(app: FastifyInstance, store: DataStore,
     const ctx = req.workspace!;
     const problem = checkPeople(await store.members(ctx.workspaceId, ctx), input);
     if (problem) return reply.code(400).send({ error: 'invalid_request', message: problem });
+    if (input.contentId && !(await store.getContent(ctx.workspaceId, input.contentId, ctx))) {
+      return reply.code(400).send({ error: 'invalid_request', message: 'That content item was not found in this workspace.' });
+    }
     const task = await store.createTask(ctx.workspaceId, input, ctx);
     await store.audit({
       workspaceId: ctx.workspaceId, actorId: ctx.userId, action: 'task.created', entity: 'task', entityId: task.id,

@@ -28,7 +28,7 @@ await db.exec(`
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   create schema storage;
   create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint);
-  create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text);
+  create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text, owner uuid default auth.uid());
   alter table storage.objects enable row level security;
   create function storage.foldername(name text) returns text[] language sql immutable as
     $$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
@@ -195,6 +195,100 @@ const inTx = (await db.query(`select comment from task_activity where comment in
 check('events in one transaction keep their order (newest first)', inTx.join() === 'second in tx,first in tx');
 const notes = (await db.query(`select message from notifications where user_id = $1 and message like '%in tx%' order by created_at desc`, [U.manager])).rows.map(r => r.message);
 check('notifications from one transaction keep their order', notes.length === 2 && notes[0].includes('second in tx'));
+
+console.log('\n-- Phase 3: campaigns --');
+await expectOk('manager adds a content creator and an executive', async () => {
+  for (const [name, id] of [['creator', '00000000-0000-0000-0000-000000000007'], ['exec', '00000000-0000-0000-0000-000000000008']]) {
+    await db.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, $3)`, [id, `${name}@example.com`, { full_name: name }]);
+  }
+  await as(U.admin, `insert into workspace_members values ($1, '00000000-0000-0000-0000-000000000007', 'content_creator')`, [ws]);
+  await as(U.admin, `insert into workspace_members values ($1, '00000000-0000-0000-0000-000000000008', 'social_media_executive')`, [ws]);
+});
+U.creator = '00000000-0000-0000-0000-000000000007';
+U.exec = '00000000-0000-0000-0000-000000000008';
+
+const camp = (await as(U.manager, `insert into campaigns (workspace_id, name, start_date, end_date) values ($1, 'Monsoon', '2027-06-01', '2027-07-31') returning id`, [ws])).rows[0].id;
+check('manager creates a campaign', !!camp);
+await expectError('creator cannot create campaigns', () => as(U.creator, `insert into campaigns (workspace_id, name) values ($1, 'x')`, [ws]));
+await expectError('campaign end must follow its start', () => as(U.manager, `insert into campaigns (workspace_id, name, start_date, end_date) values ($1, 'x', '2027-02-01', '2027-01-01')`, [ws]));
+check('outsider sees no campaigns', (await as(U.outsider, 'select * from campaigns')).rows.length === 0);
+
+console.log('\n-- Phase 3: content items --');
+const c1 = (await as(U.creator, `insert into content_items (workspace_id, campaign_id, title, status, revision_count) values ($1, $2, 'Monsoon reel', 'approved', 7) returning *`, [ws, camp])).rows[0];
+check('new content starts as draft, owned by its creator', c1.status === 'draft' && c1.owner_id === U.creator && c1.revision_count === 0 && c1.created_by === U.creator);
+await expectError('designer cannot create content', () => as(U.designer, `insert into content_items (workspace_id, title) values ($1, 'x')`, [ws]));
+await expectError('a viewer cannot be the owner', () => as(U.manager, `insert into content_items (workspace_id, title, owner_id) values ($1, 'x', $2)`, [ws, U.viewer]));
+await expectError('the reviewer must differ from the owner', () => as(U.creator, `insert into content_items (workspace_id, title, reviewer_id) values ($1, 'x', $2)`, [ws, U.creator]));
+check('viewer can read the content calendar', (await as(U.viewer, 'select * from content_items')).rows.length === 1);
+check('outsider sees no content', (await as(U.outsider, 'select * from content_items')).rows.length === 0);
+check('creation is recorded in history', (await one(`select count(*)::int n from content_activity where content_id=$1 and event='created'`, [c1.id])).n === 1);
+
+await expectOk('owner sets the reviewer and brief', () => as(U.creator, `update content_items set reviewer_id=$2, brief='Rain test' where id=$1`, [c1.id, U.manager]));
+await expectError('designer cannot edit content', async () => {
+  const r = await as(U.designer, `update content_items set title='x' where id=$1`, [c1.id]);
+  if (r.affectedRows === 0) throw new Error('0 rows (hidden by policy)');
+});
+await expectError('owner cannot reassign ownership', () => as(U.creator, `update content_items set owner_id=$2 where id=$1`, [c1.id, U.manager]));
+await expectError('cannot submit without a platform version', () => as(U.creator, `update content_items set status='submitted' where id=$1`, [c1.id]));
+
+console.log('\n-- Phase 3: platform versions and media --');
+const v1 = (await as(U.creator, `insert into content_variants (content_id, platform, format, caption, hashtags) values ($1, 'instagram', 'reel', 'Rain-proof', '{steel}') returning *`, [c1.id])).rows[0];
+check('owner adds a platform version (workspace filled in)', v1.workspace_id === ws);
+await expectError('format must fit the platform', () => as(U.creator, `insert into content_variants (content_id, platform, format) values ($1, 'youtube', 'reel')`, [c1.id]));
+await expectError('designer cannot add versions', () => as(U.designer, `insert into content_variants (content_id, platform, format) values ($1, 'facebook', 'post')`, [c1.id]));
+
+const m1 = (await as(U.designer, `insert into media_assets (workspace_id, name, kind, mime_type, size_bytes, width, height, duration_seconds, storage_path) values ($1, 'reel.mp4', 'video', 'video/mp4', 1000, 1080, 1920, 20, $2) returning *`, [ws, `${ws}/reel.mp4`])).rows[0];
+check('designer uploads to the media library', m1.uploaded_by === U.designer);
+await expectError('viewer cannot upload media', () => as(U.viewer, `insert into media_assets (workspace_id, name, kind, mime_type, size_bytes, storage_path) values ($1, 'x', 'image', 'image/png', 1, 'x')`, [ws]));
+check('viewer cannot browse the media library', (await as(U.viewer, 'select * from media_assets')).rows.length === 0);
+await as(U.designer, `update media_assets set rights_notes='Own footage', size_bytes=1, storage_path='hack' where id=$1`, [m1.id]);
+const m1after = await one('select rights_notes, size_bytes, storage_path from media_assets where id=$1', [m1.id]);
+check('uploader edits notes but not file facts', m1after.rights_notes === 'Own footage' && Number(m1after.size_bytes) === 1000 && m1after.storage_path.endsWith('reel.mp4'));
+check("editor cannot edit someone else's media (0 rows)", (await as(U.editor, `update media_assets set name='x' where id=$1`, [m1.id])).affectedRows === 0);
+await expectOk('owner attaches media to the version', () => as(U.creator, `insert into variant_media (variant_id, media_id, position) values ($1, $2, 0)`, [v1.id, m1.id]));
+await expectError('media in use cannot be deleted', () => as(U.designer, `delete from media_assets where id=$1`, [m1.id]));
+await expectOk('designer uploads a media file to storage', () => as(U.designer, `insert into storage.objects (bucket_id, name) values ('media', $1)`, [`${ws}/reel.mp4`]));
+check('viewer cannot read media files', (await as(U.viewer, `select * from storage.objects where bucket_id='media'`)).rows.length === 0);
+
+console.log('\n-- Phase 3: workflow --');
+await expectOk('owner submits', () => as(U.creator, `update content_items set status='submitted' where id=$1`, [c1.id]));
+check('reviewer notified of submission', (await as(U.manager, `select 1 from notifications where kind='content_submitted' and content_id=$1`, [c1.id])).rows.length === 1);
+await expectError('owner cannot edit after submitting', () => as(U.creator, `update content_items set title='changed' where id=$1`, [c1.id]));
+check('owner cannot change versions after submitting (0 rows)', (await as(U.creator, `update content_variants set caption='x' where id=$1`, [v1.id])).affectedRows === 0);
+await expectError('owner cannot approve own content', () => as(U.creator, `update content_items set status='approved' where id=$1`, [c1.id]));
+await expectError('revision request needs a note', () => as(U.manager, `update content_items set status='needs_revision' where id=$1`, [c1.id]));
+await expectOk('reviewer requests changes with a note', () => as(U.manager, `select * from change_content_status($1, 'needs_revision', 'Shorter hook')`, [c1.id]));
+check('owner notified with the note', (await as(U.creator, `select message from notifications where kind='content_revision_requested'`)).rows[0]?.message.includes('Shorter hook'));
+check('revision counted', (await one('select revision_count from content_items where id=$1', [c1.id])).revision_count === 1);
+await expectOk('owner resubmits', () => as(U.creator, `update content_items set status='submitted' where id=$1`, [c1.id]));
+await expectOk('reviewer approves', () => as(U.manager, `update content_items set status='approved' where id=$1`, [c1.id]));
+check('owner notified of approval', (await as(U.creator, `select 1 from notifications where kind='content_approved'`)).rows.length === 1);
+await expectError('creator cannot schedule', () => as(U.creator, `update content_items set status='scheduled', publish_at=now() + interval '1 day' where id=$1`, [c1.id]));
+await expectError('cannot schedule without a future publish time', () => as(U.exec, `update content_items set status='scheduled' where id=$1`, [c1.id]));
+await expectOk('executive schedules for tomorrow', () => as(U.exec, `update content_items set status='scheduled', publish_at=now() + interval '1 day' where id=$1`, [c1.id]));
+await expectError('creator cannot reschedule scheduled content', () => as(U.creator, `update content_items set publish_at=now() + interval '2 days' where id=$1`, [c1.id]));
+await expectError('cannot move scheduled content into the past', () => as(U.exec, `update content_items set publish_at=now() - interval '1 day' where id=$1`, [c1.id]));
+await expectOk('executive reschedules', () => as(U.exec, `update content_items set publish_at=now() + interval '3 days' where id=$1`, [c1.id]));
+check('reschedule recorded in history', (await one(`select count(*)::int n from content_activity where content_id=$1 and event='rescheduled'`, [c1.id])).n >= 1);
+await expectOk('executive marks it published with the link', () => as(U.exec, `select * from change_content_status($1, 'published', null, 'https://instagram.com/p/abc')`, [c1.id]));
+check('published link stored', (await one('select published_url from content_items where id=$1', [c1.id])).published_url === 'https://instagram.com/p/abc');
+await expectError('published content is final', () => as(U.admin, `update content_items set title='late edit' where id=$1`, [c1.id]));
+check('every status change audited (6 moves)', (await one(`select count(*)::int n from audit_logs where entity='content' and entity_id=$1`, [c1.id])).n === 6);
+await expectError('nobody writes content history directly', () => as(U.manager, `insert into content_activity (workspace_id, content_id, event) values ($1, $2, 'created')`, [ws, c1.id]));
+
+console.log('\n-- Phase 3: duplicate, tasks, delete --');
+const dup = (await as(U.creator, `select * from duplicate_content($1)`, [c1.id])).rows[0];
+check('duplicate is a fresh draft owned by the duplicator', dup.status === 'draft' && dup.owner_id === U.creator && dup.title === 'Copy of Monsoon reel' && dup.publish_at === null);
+check('duplicate copies versions and media', (await one(`select count(*)::int n from variant_media vm join content_variants v on v.id = vm.variant_id where v.content_id=$1`, [dup.id])).n === 1);
+check('duplicate recorded in history', (await one(`select count(*)::int n from content_activity where content_id=$1 and event='duplicated'`, [dup.id])).n === 1);
+const linked = (await as(U.manager, `insert into tasks (workspace_id, title, assignee_id, content_id) values ($1, 'Edit monsoon reel', $2, $3) returning content_id`, [ws, U.editor, dup.id])).rows[0];
+check('manager creates a production task for content', linked.content_id === dup.id);
+check('task creation recorded on the content', (await one(`select count(*)::int n from content_activity where content_id=$1 and event='task_created'`, [dup.id])).n === 1);
+const otherWs = (await as(U.outsider, `select public.create_workspace('Other') as id`)).rows[0].id;
+await expectError("a task can't link to another workspace's content", () => as(U.outsider, `insert into tasks (workspace_id, title, content_id) values ($1, 'x', $2)`, [otherWs, dup.id]));
+check("editor can't delete content (0 rows)", (await as(U.editor, `delete from content_items where id=$1`, [dup.id])).affectedRows === 0);
+await expectOk('owner deletes own draft', () => as(U.creator, `delete from content_items where id=$1`, [dup.id]));
+check('linked task kept, link cleared', (await one(`select content_id from tasks where title='Edit monsoon reel'`)).content_id === null);
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

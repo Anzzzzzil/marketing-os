@@ -21,6 +21,8 @@ export const TASK_PLATFORM_LABELS: Record<TaskPlatform, string> = {
 export interface Task {
   id: string;
   workspaceId: string;
+  /** Content item this production task belongs to, if any. */
+  contentId: string | null;
   title: string;
   brief: string;
   acceptanceCriteria: string;
@@ -77,6 +79,9 @@ export const NOTIFICATION_KINDS = [
   'revision_requested',
   'task_approved',
   'task_comment',
+  'content_submitted',
+  'content_revision_requested',
+  'content_approved',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -86,6 +91,7 @@ export interface AppNotification {
   userId: string;
   kind: NotificationKind;
   taskId: string | null;
+  contentId: string | null;
   actorId: string | null;
   message: string;
   readAt: string | null;
@@ -126,6 +132,7 @@ export const TaskCreateSchema = z
     startAt: isoDate.nullable().default(null),
     dueAt: isoDate.nullable().default(null),
     plannedEffortHours: z.number().min(0).max(1000).nullable().default(null),
+    contentId: id.nullable().default(null),
   })
   .refine((v) => !v.startAt || !v.dueAt || v.startAt <= v.dueAt, {
     message: 'The due date must be on or after the start date.',
@@ -188,6 +195,7 @@ export const TaskListQuerySchema = z.object({
   assigneeId: id.optional(),
   q: z.string().trim().max(100).optional(),
   mine: z.enum(['true', 'false']).optional(),
+  contentId: id.optional(),
 });
 export type TaskListQuery = z.infer<typeof TaskListQuerySchema>;
 

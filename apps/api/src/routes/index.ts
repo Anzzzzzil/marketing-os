@@ -5,6 +5,8 @@ import type { DataStore } from '../lib/types.ts';
 import type { DemoStore } from '../lib/demo-store.ts';
 import { makeGuards } from '../auth/guard.ts';
 import { registerTaskRoutes } from './tasks.ts';
+import { registerContentRoutes } from './content.ts';
+import { registerMediaRoutes } from './media.ts';
 import { parse } from './http.ts';
 
 export async function registerRoutes(app: FastifyInstance, store: DataStore, opts: { demoMode: boolean }) {
@@ -19,6 +21,8 @@ export async function registerRoutes(app: FastifyInstance, store: DataStore, opt
   });
 
   await registerTaskRoutes(app, store, guards);
+  await registerContentRoutes(app, store, guards);
+  await registerMediaRoutes(app, store, guards);
 
   // --- Notifications (always your own) ----------------------------------------
   const base = '/api/workspaces/:workspaceId';

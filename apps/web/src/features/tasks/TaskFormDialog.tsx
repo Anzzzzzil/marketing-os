@@ -28,18 +28,20 @@ interface FormState {
   plannedEffortHours: string;
 }
 
-function fromTask(task?: Task): FormState {
+export type TaskFormInitial = Partial<Pick<Task, 'title' | 'brief' | 'platform' | 'dueAt' | 'contentId'>>;
+
+function fromTask(task?: Task, initial: TaskFormInitial = {}): FormState {
   return {
-    title: task?.title ?? '',
-    brief: task?.brief ?? '',
+    title: task?.title ?? initial.title ?? '',
+    brief: task?.brief ?? initial.brief ?? '',
     acceptanceCriteria: task?.acceptanceCriteria ?? '',
-    platform: task?.platform ?? 'instagram',
+    platform: task?.platform ?? initial.platform ?? 'instagram',
     priority: task?.priority ?? 'medium',
     assigneeId: task?.assigneeId ?? '',
     reviewerId: task?.reviewerId ?? '',
     collaboratorIds: task?.collaboratorIds ?? [],
     startAt: isoToDateInput(task?.startAt ?? null),
-    dueAt: isoToDateInput(task?.dueAt ?? null),
+    dueAt: isoToDateInput(task?.dueAt ?? initial.dueAt ?? null),
     plannedEffortHours: task?.plannedEffortHours?.toString() ?? '',
   };
 }
@@ -47,16 +49,19 @@ function fromTask(task?: Task): FormState {
 /** Create or edit a task. Validates with the same schema the API uses. */
 export function TaskFormDialog({
   task,
+  initial,
   members,
   onClose,
   onSubmit,
 }: {
   task?: Task;
+  /** Pre-filled values for a new task (e.g. a production task for content). */
+  initial?: TaskFormInitial;
   members: Member[];
   onClose: () => void;
   onSubmit: (input: TaskCreateInput) => Promise<unknown>;
 }) {
-  const [form, setForm] = useState<FormState>(() => fromTask(task));
+  const [form, setForm] = useState<FormState>(() => fromTask(task, initial));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -79,6 +84,7 @@ export function TaskFormDialog({
       startAt: dateInputToIso(form.startAt),
       dueAt: dateInputToIso(form.dueAt),
       plannedEffortHours: effort === '' ? null : Number(effort),
+      contentId: task?.contentId ?? initial?.contentId ?? null,
     });
     if (!parsed.success) {
       const next: Record<string, string> = {};
@@ -107,7 +113,7 @@ export function TaskFormDialog({
 
   return (
     <Modal
-      title={task ? 'Edit task' : 'New task'}
+      title={task ? 'Edit task' : initial?.contentId ? 'New production task' : 'New task'}
       onClose={onClose}
       size="lg"
       footer={

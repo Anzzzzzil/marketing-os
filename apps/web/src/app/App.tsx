@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BUILT_THROUGH_PHASE, NAV_ITEMS, findNavItem } from '@mos/shared';
@@ -9,14 +9,23 @@ import { LoginPage } from '../features/auth/LoginPage';
 import { OverviewPage } from '../features/overview/OverviewPage';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { ComingSoonPage } from '../features/ComingSoonPage';
-import { TasksPage } from '../features/tasks/TasksPage';
-import { TaskDetailPage } from '../features/tasks/TaskDetailPage';
-import { EmptyState } from '../components/ui';
+import { EmptyState, Spinner } from '../components/ui';
+
+// Larger modules load on first visit, keeping the first page load small.
+const TasksPage = lazy(() => import('../features/tasks/TasksPage').then((m) => ({ default: m.TasksPage })));
+const TaskDetailPage = lazy(() => import('../features/tasks/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })));
+const StudioPage = lazy(() => import('../features/content/StudioPage').then((m) => ({ default: m.StudioPage })));
+const ContentDetailPage = lazy(() => import('../features/content/ContentDetailPage').then((m) => ({ default: m.ContentDetailPage })));
+const CalendarPage = lazy(() => import('../features/content/CalendarPage').then((m) => ({ default: m.CalendarPage })));
+const MediaLibraryPage = lazy(() => import('../features/content/MediaLibraryPage').then((m) => ({ default: m.MediaLibraryPage })));
 
 function AppRoutes() {
   const overview = findNavItem('overview');
   const settings = findNavItem('settings');
   const tasks = findNavItem('tasks');
+  const studio = findNavItem('studio');
+  const calendar = findNavItem('calendar');
+  const media = findNavItem('media');
   // Modules built so far get real pages; the rest show their roadmap phase.
   const later = NAV_ITEMS.filter((i) => i.phase > BUILT_THROUGH_PHASE);
 
@@ -62,6 +71,38 @@ function AppRoutes() {
             </RequirePermission>
           }
         />
+        <Route
+          path="studio"
+          element={
+            <RequirePermission anyOf={studio.anyOf}>
+              <StudioPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="studio/:contentId"
+          element={
+            <RequirePermission anyOf={['content:view']}>
+              <ContentDetailPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="calendar"
+          element={
+            <RequirePermission anyOf={calendar.anyOf}>
+              <CalendarPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="media"
+          element={
+            <RequirePermission anyOf={media.anyOf}>
+              <MediaLibraryPage />
+            </RequirePermission>
+          }
+        />
         {later.map((item) => (
           <Route
             key={item.key}
@@ -95,7 +136,9 @@ export function App({ initialPath }: { initialPath?: string }) {
     <QueryClientProvider client={queryClient}>
       <SessionProvider>
         <Router {...routerProps}>
-          <AppRoutes />
+          <Suspense fallback={<Spinner label="Loading…" />}>
+            <AppRoutes />
+          </Suspense>
         </Router>
       </SessionProvider>
     </QueryClientProvider>

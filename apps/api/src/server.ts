@@ -1,7 +1,7 @@
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
-import { MAX_ATTACHMENT_BYTES } from '@mos/shared';
+import { MAX_MEDIA_BYTES } from '@mos/shared';
 import type { Env } from './env.ts';
 import type { DataStore } from './lib/types.ts';
 import { createDemoStore } from './lib/demo-store.ts';
@@ -14,6 +14,8 @@ const DB_ERRORS: Record<string, { status: number; error: string }> = {
   '22023': { status: 400, error: 'invalid_request' }, // invalid workflow move
   '23514': { status: 400, error: 'invalid_request' }, // check constraint
   PGRST116: { status: 404, error: 'not_found' }, // no row (hidden by RLS)
+  P0002: { status: 404, error: 'not_found' }, // raised "not found"
+  '23503': { status: 409, error: 'conflict' }, // still referenced elsewhere
 };
 
 export async function buildServer(env: Env, store?: DataStore): Promise<FastifyInstance> {
@@ -25,9 +27,10 @@ export async function buildServer(env: Env, store?: DataStore): Promise<FastifyI
   await app.register(cors, {
     origin: env.WEB_ORIGIN,
     credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
   });
-  await app.register(multipart, { limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1, fields: 5 } });
+  // Global ceiling; each upload route sets its own lower limit where needed.
+  await app.register(multipart, { limits: { fileSize: MAX_MEDIA_BYTES, files: 1, fields: 5 } });
 
   const dataStore =
     store ??

@@ -9,18 +9,6 @@ export { DEMO_USERS, DEMO_WORKSPACES as WORKSPACES, DEMO_MEMBERSHIPS as MEMBERSH
 export type { DemoUser };
 export type Workspace = DemoWorkspace;
 
-export type Platform = 'instagram' | 'facebook' | 'youtube';
-
-export interface UpcomingPost {
-  id: string;
-  workspaceId: string;
-  title: string;
-  platform: Platform;
-  format: string;
-  publishAt: string;
-  status: 'scheduled' | 'approved' | 'submitted';
-}
-
 export interface Kpi {
   key: string;
   label: string;
@@ -58,21 +46,6 @@ function hoursAgo(hours: number): string {
   return new Date(Date.now() - hours * 3_600_000).toISOString();
 }
 
-/** A calendar date relative to today at a fixed hour - only for planned/future items. */
-function inDays(days: number, hour = 10): string {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  d.setHours(hour, 0, 0, 0);
-  return d.toISOString();
-}
-
-export const UPCOMING_POSTS: UpcomingPost[] = [
-  { id: 'p1', workspaceId: 'ws-simplex', title: 'Every home has a story - Reel', platform: 'instagram', format: 'Reel', publishAt: inDays(1, 18), status: 'scheduled' },
-  { id: 'p2', workspaceId: 'ws-simplex', title: 'Monsoon-proof windows', platform: 'facebook', format: 'Post', publishAt: inDays(2, 11), status: 'approved' },
-  { id: 'p3', workspaceId: 'ws-simplex', title: '5 window styles carousel', platform: 'instagram', format: 'Carousel', publishAt: inDays(3, 19), status: 'submitted' },
-  { id: 'p4', workspaceId: 'ws-simplex', title: 'Installation time-lapse', platform: 'youtube', format: 'Short', publishAt: inDays(5, 17), status: 'submitted' },
-  { id: 'p5', workspaceId: 'ws-fable', title: 'Blinds colour guide', platform: 'instagram', format: 'Carousel', publishAt: inDays(4, 18), status: 'approved' },
-];
 
 const KPI_BASE: Record<string, Kpi[]> = {
   'ws-simplex': [

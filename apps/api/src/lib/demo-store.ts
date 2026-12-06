@@ -18,6 +18,7 @@ import {
   type TaskStatus,
 } from '@mos/shared';
 import type { AuditEntry, DataStore, Membership } from './types.ts';
+import { createDemoContent } from './demo-content.ts';
 
 interface StoredFile {
   data: Buffer;
@@ -55,6 +56,7 @@ function ago(hours: number): string {
 
 function baseTask(partial: Partial<Task> & Pick<Task, 'id' | 'workspaceId' | 'title'>): Task {
   return {
+    contentId: null,
     brief: '',
     acceptanceCriteria: '',
     platform: 'internal',
@@ -89,20 +91,20 @@ function seedTasks(): Task[] {
       status: 'in_progress', priority: 'high', progress: 60, startAt: onDay(-3), dueAt: onDay(1), plannedEffortHours: 6,
     }),
     baseTask({
-      id: 't2', workspaceId: 'ws-simplex', title: 'Carousel design: 5 window styles for Kerala homes',
+      id: 't2', workspaceId: 'ws-simplex', contentId: 'c3', title: 'Carousel design: 5 window styles for Kerala homes',
       brief: 'Five slides, one window style each, with a short benefit line.',
       acceptanceCriteria: '- 1080x1350\n- Brand colours only',
       platform: 'instagram', assigneeId: 'u-designer', reviewerId: 'u-manager',
       status: 'submitted', priority: 'medium', progress: 100, dueAt: onDay(0, 18), submittedAt: ago(3), plannedEffortHours: 4,
     }),
     baseTask({
-      id: 't3', workspaceId: 'ws-simplex', title: 'Caption + script: customer site visit story',
+      id: 't3', workspaceId: 'ws-simplex', contentId: 'c5', title: 'Caption + script: customer site visit story',
       brief: 'Script for a 45s reel following a customer through their finished home.',
       platform: 'instagram', assigneeId: 'u-creator', reviewerId: 'u-manager',
       status: 'needs_revision', priority: 'medium', progress: 80, dueAt: onDay(-1), submittedAt: ago(50), revisionCount: 1, plannedEffortHours: 2,
     }),
     baseTask({
-      id: 't4', workspaceId: 'ws-simplex', title: 'YouTube Short: installation time-lapse',
+      id: 't4', workspaceId: 'ws-simplex', contentId: 'c4', title: 'YouTube Short: installation time-lapse',
       platform: 'youtube', assigneeId: 'u-editor', reviewerId: 'u-manager',
       status: 'assigned', priority: 'low', dueAt: onDay(4), plannedEffortHours: 3,
     }),
@@ -113,7 +115,7 @@ function seedTasks(): Task[] {
       status: 'in_progress', priority: 'urgent', progress: 30, dueAt: onDay(-2),
     }),
     baseTask({
-      id: 't6', workspaceId: 'ws-simplex', title: 'Facebook post: monsoon-proof windows',
+      id: 't6', workspaceId: 'ws-simplex', contentId: 'c2', title: 'Facebook post: monsoon-proof windows',
       platform: 'facebook', assigneeId: 'u-creator', reviewerId: 'u-manager',
       status: 'approved', priority: 'medium', progress: 100, dueAt: onDay(2), submittedAt: ago(26),
     }),
@@ -144,7 +146,14 @@ export function createDemoStore(): DemoStore {
   const attachments: Array<TaskAttachment & { workspaceId: string; file?: StoredFile }> = [];
   const notifications: Array<AppNotification & { seq: number }> = [];
   const auditLog: AuditEntry[] = [];
-  const downloadTokens = new Map<string, { attachmentId: string; expires: number }>();
+  // Download links for files held in memory: single-use for downloads,
+  // reusable for a few minutes for image previews.
+  const downloadTokens = new Map<string, { file: StoredFile; expires: number; singleUse: boolean }>();
+  const issueFileToken = (file: StoredFile, opts: { singleUse: boolean; ttlMs: number }) => {
+    const token = randomBytes(24).toString('base64url');
+    downloadTokens.set(token, { file, expires: Date.now() + opts.ttlMs, singleUse: opts.singleUse });
+    return token;
+  };
   const knownUsers = new Set(DEMO_USERS.map((u) => u.id));
 
   const name = (id: string | null) => (id && demoUser(id)?.name) || 'Someone';
@@ -169,7 +178,7 @@ export function createDemoStore(): DemoStore {
   function notify(ws: string, userId: string | null, kind: NotificationKind, task: Task, actorId: string, message: string) {
     if (!userId || userId === actorId || !memberOf(ws, userId)) return;
     notifications.push({
-      id: randomUUID(), workspaceId: ws, userId, kind, taskId: task.id, actorId, message,
+      id: randomUUID(), workspaceId: ws, userId, kind, taskId: task.id, contentId: null, actorId, message,
       readAt: null, createdAt: new Date().toISOString(), seq: ++seq,
     });
   }
@@ -189,12 +198,12 @@ export function createDemoStore(): DemoStore {
   });
   t2.attachmentCount = 1;
   notifications.push({
-    id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-manager', kind: 'task_submitted', taskId: 't2', actorId: 'u-designer',
+    id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-manager', kind: 'task_submitted', taskId: 't2', contentId: null, actorId: 'u-designer',
     message: 'Fathima Rasheed submitted "Carousel design: 5 window styles for Kerala homes" for review', readAt: null, createdAt: ago(3),
     seq: ++seq,
   });
   notifications.push({
-    id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-creator', kind: 'revision_requested', taskId: 't3', actorId: 'u-manager',
+    id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-creator', kind: 'revision_requested', taskId: 't3', contentId: null, actorId: 'u-manager',
     message: 'Meera Nair requested changes on "Caption + script: customer site visit story": Open with the customer quote, not the product shot.',
     readAt: null, createdAt: ago(20),
     seq: ++seq,
@@ -204,8 +213,21 @@ export function createDemoStore(): DemoStore {
     t.updatedAt = new Date().toISOString();
   };
 
+  const content = createDemoContent({
+    name,
+    nextSeq: () => ++seq,
+    pushNotification: (n) => {
+      if (!memberOf(n.workspaceId, n.userId)) return;
+      notifications.push({ id: randomUUID(), taskId: null, readAt: null, createdAt: new Date().toISOString(), seq: ++seq, ...n });
+    },
+    issueFileToken,
+    tasks: () => tasks,
+  });
+  const { onTaskLinked, ...contentStore } = content;
+
   return {
     auditLog,
+    ...contentStore,
 
     async authenticate({ demoUser: id }) {
       return id && knownUsers.has(id) ? { userId: id } : null;
@@ -247,6 +269,7 @@ export function createDemoStore(): DemoStore {
       });
       tasks.push(task);
       log(task, { event: 'created' }, actor.userId);
+      onTaskLinked(task, actor.userId);
       notify(workspaceId, task.assigneeId, 'task_assigned', task, actor.userId, `${name(actor.userId)} assigned you "${task.title}"`);
       return structuredClone(task);
     },
@@ -359,16 +382,16 @@ export function createDemoStore(): DemoStore {
     },
 
     async fileAccess(attachment) {
-      const token = randomBytes(24).toString('base64url');
-      downloadTokens.set(token, { attachmentId: attachment.id, expires: Date.now() + 60_000 });
-      return { url: `/api/files/${token}` };
+      const file = attachments.find((a) => a.id === attachment.id)?.file;
+      if (!file) throw new Error('Attachment has no file');
+      return { url: `/api/files/${issueFileToken(file, { singleUse: true, ttlMs: 60_000 })}` };
     },
 
     readFileByToken(token) {
       const entry = downloadTokens.get(token);
       if (!entry || entry.expires < Date.now()) return null;
-      downloadTokens.delete(token); // single use
-      return attachments.find((a) => a.id === entry.attachmentId)?.file ?? null;
+      if (entry.singleUse) downloadTokens.delete(token);
+      return entry.file;
     },
 
     async deleteAttachment(attachment) {

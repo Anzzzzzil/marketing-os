@@ -82,6 +82,7 @@ export function NotificationsBell() {
                     if (!n.readAt) markRead.mutate([n.id]);
                     setOpen(false);
                     if (n.taskId) navigate(`/tasks/${n.taskId}`);
+                    else if (n.contentId) navigate(`/studio/${n.contentId}`);
                   }}
                   className={cn('flex w-full gap-3 px-4 py-3 text-left hover:bg-slate-50', !n.readAt && 'bg-brand-50/60')}
                 >

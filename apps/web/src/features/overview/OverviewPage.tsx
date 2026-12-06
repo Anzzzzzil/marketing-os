@@ -11,18 +11,18 @@ import {
 } from '@mos/shared';
 import { useSession } from '../../lib/session';
 import { useMembers, useTasks } from '../../lib/queries';
+import { useContentList } from '../../lib/content-queries';
+import { ContentStatusBadge, PlatformChips } from '../content/content-ui';
 import { errorMessage } from '../../lib/api';
 import {
   ACTIVITY,
   ALERTS,
   TARGET_PULSE,
-  UPCOMING_POSTS,
   kpisFor,
   userById,
   type Alert,
   type DateRange,
   type Kpi,
-  type Platform,
 } from '../../lib/demo-data';
 import { formatDateTime, formatNumber, relativeDay } from '../../lib/format';
 import {
@@ -39,12 +39,6 @@ import {
 } from '../../components/ui';
 import { cn } from '../../lib/cn';
 import { STATUS_TONE, memberMap } from '../tasks/task-ui';
-
-const PLATFORM_LABEL: Record<Platform, string> = {
-  instagram: 'Instagram',
-  facebook: 'Facebook',
-  youtube: 'YouTube',
-};
 
 function KpiCard({ kpi }: { kpi: Kpi }) {
   return (
@@ -98,6 +92,9 @@ export function OverviewPage() {
   // The API already limits members to their own tasks; managers get the whole workspace.
   const taskQuery = useTasks({}, { enabled: seesTasks });
   const members = useMembers();
+  // Real content from the planner (sample data in demo mode, labelled as such).
+  const [window14] = useState(() => ({ from: new Date().toISOString(), to: new Date(Date.now() + 14 * 86_400_000).toISOString() }));
+  const upcoming = useContentList(window14);
   const byId = useMemo(() => memberMap(members.data), [members.data]);
   if (!workspace || !user) return null;
 
@@ -106,9 +103,6 @@ export function OverviewPage() {
   const openTasks = tasks.filter(isOpen);
   const overdue = openTasks.filter((t) => isOverdue(t, now));
   const awaitingReview = tasks.filter((t) => t.status === 'submitted');
-  const posts = UPCOMING_POSTS.filter((p) => p.workspaceId === workspace.id).sort((a, b) =>
-    a.publishAt.localeCompare(b.publishAt),
-  );
   const targets = TARGET_PULSE[workspace.id] ?? [];
   const alerts: Alert[] = (ALERTS[workspace.id] ?? []).filter((a) => !a.requires || can(a.requires));
   if (overdue.length > 0) {
@@ -181,7 +175,7 @@ export function OverviewPage() {
         ))}
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-3">
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Card
           title={can('tasks:view_all') ? 'Team workload' : 'My tasks'}
           className="lg:col-span-2"
@@ -271,23 +265,33 @@ export function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Upcoming content" className="lg:col-span-2">
-          {posts.length === 0 ? (
-            <EmptyState title="Nothing scheduled">Planned posts will appear here once the calendar is built.</EmptyState>
+        <Card
+          title="Upcoming content (next 14 days)"
+          className="lg:col-span-2"
+          action={
+            <Link to="/calendar" className="text-xs font-medium text-brand-700 hover:underline">
+              Open calendar
+            </Link>
+          }
+        >
+          {upcoming.isLoading ? (
+            <Spinner label="Loading content…" />
+          ) : upcoming.error ? (
+            <ErrorState message={errorMessage(upcoming.error)} onRetry={() => void upcoming.refetch()} />
+          ) : (upcoming.data ?? []).length === 0 ? (
+            <EmptyState title="Nothing planned for the next two weeks">Plan posts in Content Studio and they'll show here.</EmptyState>
           ) : (
             <ul className="divide-y divide-slate-100">
-              {posts.map((p) => (
-                <li key={p.id} className="flex flex-wrap items-center gap-3 py-2.5">
-                  <Badge tone="neutral">{PLATFORM_LABEL[p.platform]}</Badge>
+              {(upcoming.data ?? []).slice(0, 6).map((c) => (
+                <li key={c.id} className="flex flex-wrap items-center gap-3 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-slate-800">{p.title}</p>
-                    <p className="text-xs text-slate-500">
-                      {p.format} · {formatDateTime(p.publishAt)}
-                    </p>
+                    <Link to={`/studio/${c.id}`} className="block truncate text-sm font-medium text-slate-800 hover:text-brand-700">
+                      {c.title}
+                    </Link>
+                    <p className="text-xs text-slate-500">{formatDateTime(c.publishAt!)}</p>
                   </div>
-                  <Badge tone={p.status === 'scheduled' ? 'success' : p.status === 'approved' ? 'brand' : 'info'}>
-                    {p.status === 'submitted' ? 'Awaiting approval' : p.status[0]?.toUpperCase() + p.status.slice(1)}
-                  </Badge>
+                  <PlatformChips item={c} compact />
+                  <ContentStatusBadge status={c.status} />
                 </li>
               ))}
             </ul>
