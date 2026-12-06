@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../src/server.ts';
 import { loadEnv } from '../src/env.ts';
@@ -274,5 +274,68 @@ describe('notifications and workload', () => {
 
   it('keeps the workload view from team members', async () => {
     expect((await call('u-designer', 'GET', `${ws}/workload`)).status).toBe(403);
+  });
+});
+
+describe('time-of-day independence (regression: tests failed when run before 9 AM IST)', () => {
+  const originalTz = process.env.TZ;
+  afterEach(() => {
+    vi.useRealTimers();
+    process.env.TZ = originalTz;
+  });
+
+  /** Rebuild the server as if the clock read `iso` in India. */
+  async function atClock(iso: string) {
+    process.env.TZ = 'Asia/Kolkata';
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(iso) });
+    store = createDemoStore();
+    app = await buildServer(loadEnv({ NODE_ENV: 'test', DEMO_MODE: 'true' }), store);
+    return new Date(iso).getTime();
+  }
+
+  // Just after midnight (when the failure was reported), just before the old
+  // 9 AM seed time, and late evening.
+  for (const iso of ['2026-12-07T00:14:00+05:30', '2026-12-07T08:59:00+05:30', '2026-12-07T23:59:00+05:30']) {
+    it(`never dates sample events in the future at ${iso}`, async () => {
+      const now = await atClock(iso);
+      const notPast = (label: string, value: string | null) => {
+        if (value) expect(new Date(value).getTime(), label).toBeLessThanOrEqual(now);
+      };
+      const tasks = (await call('u-manager', 'GET', `${ws}/tasks`)).body.tasks;
+      for (const t of tasks) {
+        notPast(`${t.id}.createdAt`, t.createdAt);
+        notPast(`${t.id}.updatedAt`, t.updatedAt);
+        notPast(`${t.id}.submittedAt`, t.submittedAt);
+        notPast(`${t.id}.completedAt`, t.completedAt);
+        const detail = (await call('u-manager', 'GET', `${ws}/tasks/${t.id}`)).body;
+        for (const a of detail.activity) notPast(`${t.id} history`, a.createdAt);
+        for (const f of detail.attachments) notPast(`${t.id} attachment`, f.createdAt);
+      }
+      for (const user of ['u-manager', 'u-creator', 'u-designer', 'u-editor', 'u-exec']) {
+        for (const n of (await call(user, 'GET', `${ws}/notifications`)).body.notifications) {
+          notPast(`${user} notification`, n.createdAt);
+        }
+      }
+    });
+
+    it(`puts a brand-new notification first at ${iso}`, async () => {
+      await atClock(iso);
+      vi.advanceTimersByTime(1000);
+      await call('u-editor', 'PATCH', `${ws}/tasks/t1/status`, { status: 'submitted' });
+      const notes = await call('u-manager', 'GET', `${ws}/notifications`);
+      expect(notes.body.notifications[0]).toMatchObject({ kind: 'task_submitted', taskId: 't1' });
+    });
+  }
+
+  it('keeps the true order of events recorded in the same millisecond', async () => {
+    await atClock('2026-12-07T00:14:00+05:30'); // the clock does not move from here
+    await call('u-editor', 'POST', `${ws}/tasks/t1/comments`, { body: 'Uploading the cut now' });
+    await call('u-editor', 'PATCH', `${ws}/tasks/t1/status`, { status: 'submitted' });
+
+    const notes = (await call('u-manager', 'GET', `${ws}/notifications`)).body.notifications;
+    expect(notes.slice(0, 2).map((n: { kind: string }) => n.kind)).toEqual(['task_submitted', 'task_comment']);
+
+    const history = (await call('u-editor', 'GET', `${ws}/tasks/t1`)).body.activity;
+    expect(history.slice(-2).map((a: { event: string }) => a.event)).toEqual(['comment', 'status_changed']);
   });
 });

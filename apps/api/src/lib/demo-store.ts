@@ -33,11 +33,24 @@ export interface DemoStore extends DataStore {
 
 const MANAGER_ROLES = new Set(['super_admin', 'marketing_manager']);
 
-function at(days: number, hour = 10): string {
+/**
+ * A calendar date relative to today, at a fixed local hour. Use ONLY for
+ * plans and deadlines (start/due dates), which may lie in the future.
+ */
+function onDay(days: number, hour = 10): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
   d.setHours(hour, 0, 0, 0);
   return d.toISOString();
+}
+
+/**
+ * A moment that has already happened. Use for every recorded event
+ * (created, submitted, completed, history, notifications, uploads) so the
+ * sample data is never dated in the future - whatever the time of day.
+ */
+function ago(hours: number): string {
+  return new Date(Date.now() - Math.max(hours, 0) * 3_600_000).toISOString();
 }
 
 function baseTask(partial: Partial<Task> & Pick<Task, 'id' | 'workspaceId' | 'title'>): Task {
@@ -58,8 +71,8 @@ function baseTask(partial: Partial<Task> & Pick<Task, 'id' | 'workspaceId' | 'ti
     submittedAt: null,
     completedAt: null,
     createdBy: 'u-manager',
-    createdAt: at(-7),
-    updatedAt: at(-1),
+    createdAt: ago(7 * 24),
+    updatedAt: ago(24),
     commentCount: 0,
     attachmentCount: 0,
     ...partial,
@@ -73,60 +86,63 @@ function seedTasks(): Task[] {
       brief: 'Side-by-side test showing how our steel frames hold up. 20-30 seconds, vertical.',
       acceptanceCriteria: '- 9:16, under 30s\n- Logo end card\n- Captions burned in',
       platform: 'instagram', assigneeId: 'u-editor', reviewerId: 'u-manager', collaboratorIds: ['u-creator'],
-      status: 'in_progress', priority: 'high', progress: 60, startAt: at(-3), dueAt: at(1), plannedEffortHours: 6,
+      status: 'in_progress', priority: 'high', progress: 60, startAt: onDay(-3), dueAt: onDay(1), plannedEffortHours: 6,
     }),
     baseTask({
       id: 't2', workspaceId: 'ws-simplex', title: 'Carousel design: 5 window styles for Kerala homes',
       brief: 'Five slides, one window style each, with a short benefit line.',
       acceptanceCriteria: '- 1080x1350\n- Brand colours only',
       platform: 'instagram', assigneeId: 'u-designer', reviewerId: 'u-manager',
-      status: 'submitted', priority: 'medium', progress: 100, dueAt: at(0, 18), submittedAt: at(0, 9), plannedEffortHours: 4,
+      status: 'submitted', priority: 'medium', progress: 100, dueAt: onDay(0, 18), submittedAt: ago(3), plannedEffortHours: 4,
     }),
     baseTask({
       id: 't3', workspaceId: 'ws-simplex', title: 'Caption + script: customer site visit story',
       brief: 'Script for a 45s reel following a customer through their finished home.',
       platform: 'instagram', assigneeId: 'u-creator', reviewerId: 'u-manager',
-      status: 'needs_revision', priority: 'medium', progress: 80, dueAt: at(-1), submittedAt: at(-2), revisionCount: 1, plannedEffortHours: 2,
+      status: 'needs_revision', priority: 'medium', progress: 80, dueAt: onDay(-1), submittedAt: ago(50), revisionCount: 1, plannedEffortHours: 2,
     }),
     baseTask({
       id: 't4', workspaceId: 'ws-simplex', title: 'YouTube Short: installation time-lapse',
       platform: 'youtube', assigneeId: 'u-editor', reviewerId: 'u-manager',
-      status: 'assigned', priority: 'low', dueAt: at(4), plannedEffortHours: 3,
+      status: 'assigned', priority: 'low', dueAt: onDay(4), plannedEffortHours: 3,
     }),
     baseTask({
       id: 't5', workspaceId: 'ws-simplex', title: 'Reply to pending price enquiries',
       brief: 'Use approved templates. Do not quote prices in public replies.',
       platform: 'internal', assigneeId: 'u-exec', reviewerId: 'u-manager',
-      status: 'in_progress', priority: 'urgent', progress: 30, dueAt: at(-2),
+      status: 'in_progress', priority: 'urgent', progress: 30, dueAt: onDay(-2),
     }),
     baseTask({
       id: 't6', workspaceId: 'ws-simplex', title: 'Facebook post: monsoon-proof windows',
       platform: 'facebook', assigneeId: 'u-creator', reviewerId: 'u-manager',
-      status: 'approved', priority: 'medium', progress: 100, dueAt: at(2), submittedAt: at(-1),
+      status: 'approved', priority: 'medium', progress: 100, dueAt: onDay(2), submittedAt: ago(26),
     }),
     baseTask({
       id: 't7', workspaceId: 'ws-simplex', title: 'Thumbnail set for project walkthrough',
       brief: 'Blocked until the walkthrough video is final.',
       platform: 'youtube', assigneeId: 'u-designer', reviewerId: 'u-manager',
-      status: 'blocked', priority: 'high', dueAt: at(-3),
+      status: 'blocked', priority: 'high', dueAt: onDay(-3),
     }),
     baseTask({
       id: 't8', workspaceId: 'ws-simplex', title: 'Weekly comment report',
       platform: 'internal', assigneeId: 'u-exec', reviewerId: 'u-manager',
-      status: 'completed', priority: 'low', progress: 100, dueAt: at(-4), submittedAt: at(-5), completedAt: at(-4, 15),
+      status: 'completed', priority: 'low', progress: 100, dueAt: onDay(-4), submittedAt: ago(5 * 24), completedAt: ago(90),
     }),
     baseTask({
       id: 't9', workspaceId: 'ws-fable', title: 'Blinds colour guide carousel', createdBy: 'u-admin',
-      platform: 'instagram', assigneeId: 'u-admin', status: 'in_progress', priority: 'medium', progress: 20, dueAt: at(3),
+      platform: 'instagram', assigneeId: 'u-admin', status: 'in_progress', priority: 'medium', progress: 20, dueAt: onDay(3),
     }),
   ];
 }
 
 export function createDemoStore(): DemoStore {
   const tasks = seedTasks();
-  const activity: TaskActivity[] = [];
+  // `seq` records insertion order. It breaks ties between events stamped in
+  // the same millisecond, so "newest first" really is newest first.
+  let seq = 0;
+  const activity: Array<TaskActivity & { seq: number }> = [];
   const attachments: Array<TaskAttachment & { workspaceId: string; file?: StoredFile }> = [];
-  const notifications: AppNotification[] = [];
+  const notifications: Array<AppNotification & { seq: number }> = [];
   const auditLog: AuditEntry[] = [];
   const downloadTokens = new Map<string, { attachmentId: string; expires: number }>();
   const knownUsers = new Set(DEMO_USERS.map((u) => u.id));
@@ -146,7 +162,7 @@ export function createDemoStore(): DemoStore {
       createdAt: new Date().toISOString(),
       ...entry,
     };
-    activity.push(row);
+    activity.push({ ...row, seq: ++seq });
     return row;
   }
 
@@ -154,32 +170,34 @@ export function createDemoStore(): DemoStore {
     if (!userId || userId === actorId || !memberOf(ws, userId)) return;
     notifications.push({
       id: randomUUID(), workspaceId: ws, userId, kind, taskId: task.id, actorId, message,
-      readAt: null, createdAt: new Date().toISOString(),
+      readAt: null, createdAt: new Date().toISOString(), seq: ++seq,
     });
   }
 
   // Seed some history so the demo has something to show.
   const t2 = tasks.find((t) => t.id === 't2')!;
   const t3 = tasks.find((t) => t.id === 't3')!;
-  log(t2, { event: 'created', createdAt: at(-6) }, 'u-manager');
-  log(t2, { event: 'status_changed', fromStatus: 'assigned', toStatus: 'in_progress', createdAt: at(-3) }, 'u-designer');
-  log(t2, { event: 'status_changed', fromStatus: 'in_progress', toStatus: 'submitted', createdAt: at(0, 9) }, 'u-designer');
-  log(t3, { event: 'status_changed', fromStatus: 'submitted', toStatus: 'needs_revision', comment: 'Open with the customer quote, not the product shot.', createdAt: at(-1, 16) }, 'u-manager');
-  log(t3, { event: 'comment', comment: 'Got it - reworking the first 5 seconds today.', createdAt: at(-1, 17) }, 'u-creator');
+  log(t2, { event: 'created', createdAt: ago(6 * 24) }, 'u-manager');
+  log(t2, { event: 'status_changed', fromStatus: 'assigned', toStatus: 'in_progress', createdAt: ago(72) }, 'u-designer');
+  log(t2, { event: 'status_changed', fromStatus: 'in_progress', toStatus: 'submitted', createdAt: ago(3) }, 'u-designer');
+  log(t3, { event: 'status_changed', fromStatus: 'submitted', toStatus: 'needs_revision', comment: 'Open with the customer quote, not the product shot.', createdAt: ago(20) }, 'u-manager');
+  log(t3, { event: 'comment', comment: 'Got it - reworking the first 5 seconds today.', createdAt: ago(19) }, 'u-creator');
   t3.commentCount = 1;
   attachments.push({
     id: randomUUID(), workspaceId: 'ws-simplex', taskId: 't2', kind: 'link', name: 'Canva draft (sample link)',
-    url: 'https://www.canva.com/', mimeType: null, sizeBytes: null, uploadedBy: 'u-designer', createdAt: at(0, 9),
+    url: 'https://www.canva.com/', mimeType: null, sizeBytes: null, uploadedBy: 'u-designer', createdAt: ago(3),
   });
   t2.attachmentCount = 1;
   notifications.push({
     id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-manager', kind: 'task_submitted', taskId: 't2', actorId: 'u-designer',
-    message: 'Fathima Rasheed submitted "Carousel design: 5 window styles for Kerala homes" for review', readAt: null, createdAt: at(0, 9),
+    message: 'Fathima Rasheed submitted "Carousel design: 5 window styles for Kerala homes" for review', readAt: null, createdAt: ago(3),
+    seq: ++seq,
   });
   notifications.push({
     id: randomUUID(), workspaceId: 'ws-simplex', userId: 'u-creator', kind: 'revision_requested', taskId: 't3', actorId: 'u-manager',
     message: 'Meera Nair requested changes on "Caption + script: customer site visit story": Open with the customer quote, not the product shot.',
-    readAt: null, createdAt: at(-1, 16),
+    readAt: null, createdAt: ago(20),
+    seq: ++seq,
   });
 
   const touch = (t: Task) => {
@@ -283,7 +301,10 @@ export function createDemoStore(): DemoStore {
     },
 
     async activity(task) {
-      return activity.filter((a) => a.taskId === task.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      return activity
+        .filter((a) => a.taskId === task.id)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.seq - b.seq)
+        .map(({ seq: _seq, ...a }) => a);
     },
 
     async addComment(task, body, actor) {
@@ -362,8 +383,9 @@ export function createDemoStore(): DemoStore {
     async notifications(workspaceId, actor) {
       return notifications
         .filter((n) => n.workspaceId === workspaceId && n.userId === actor.userId)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 50);
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.seq - a.seq)
+        .slice(0, 50)
+        .map(({ seq: _seq, ...n }) => n);
     },
 
     async markNotificationsRead(workspaceId, ids, actor) {

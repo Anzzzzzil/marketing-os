@@ -53,6 +53,12 @@ export interface ActivityItem {
 }
 
 /** Days from "now" as an ISO string, so the demo never looks stale. */
+/** A moment that has already happened - for sample events, never in the future. */
+function hoursAgo(hours: number): string {
+  return new Date(Date.now() - hours * 3_600_000).toISOString();
+}
+
+/** A calendar date relative to today at a fixed hour - only for planned/future items. */
 function inDays(days: number, hour = 10): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -129,13 +135,13 @@ export const ALERTS: Record<string, Alert[]> = {
 
 export const ACTIVITY: Record<string, ActivityItem[]> = {
   'ws-simplex': [
-    { id: 'e1', actorId: 'u-designer', text: 'submitted "Carousel design: 5 window styles" for review', at: inDays(0, 9) },
-    { id: 'e2', actorId: 'u-manager', text: 'requested revisions on "Caption + script: customer site visit"', at: inDays(-1, 16) },
-    { id: 'e3', actorId: 'u-manager', text: 'approved "Facebook post: monsoon-proof windows"', at: inDays(-1, 12) },
-    { id: 'e4', actorId: 'u-exec', text: 'completed "Weekly comment report"', at: inDays(-2, 17) },
+    { id: 'e1', actorId: 'u-designer', text: 'submitted "Carousel design: 5 window styles" for review', at: hoursAgo(3) },
+    { id: 'e2', actorId: 'u-manager', text: 'requested revisions on "Caption + script: customer site visit"', at: hoursAgo(20) },
+    { id: 'e3', actorId: 'u-manager', text: 'approved "Facebook post: monsoon-proof windows"', at: hoursAgo(26) },
+    { id: 'e4', actorId: 'u-exec', text: 'completed "Weekly comment report"', at: hoursAgo(90) },
   ],
   'ws-fable': [
-    { id: 'e5', actorId: 'u-admin', text: 'created the workspace', at: inDays(-5, 10) },
+    { id: 'e5', actorId: 'u-admin', text: 'created the workspace', at: hoursAgo(5 * 24) },
   ],
 };
 

@@ -185,5 +185,16 @@ await expectError("other member cannot upload to someone else's task folder", ()
 check("other member cannot read someone else's task files", (await as(U.editor, `select * from storage.objects`)).rows.length === 0);
 check('assignee can read own task files', (await as(U.designer, `select * from storage.objects`)).rows.length === 1);
 
+console.log('\n-- Event ordering --');
+// One transaction that writes several events must still record them in order.
+await db.exec('begin');
+await as(U.designer, `insert into task_activity (workspace_id, task_id, actor_id, event, comment) values ($1, $2, $3, 'comment', 'first in tx')`, [ws, t1, U.designer]);
+await as(U.designer, `insert into task_activity (workspace_id, task_id, actor_id, event, comment) values ($1, $2, $3, 'comment', 'second in tx')`, [ws, t1, U.designer]);
+await db.exec('commit');
+const inTx = (await db.query(`select comment from task_activity where comment in ('first in tx', 'second in tx') order by created_at desc`)).rows.map(r => r.comment);
+check('events in one transaction keep their order (newest first)', inTx.join() === 'second in tx,first in tx');
+const notes = (await db.query(`select message from notifications where user_id = $1 and message like '%in tx%' order by created_at desc`, [U.manager])).rows.map(r => r.message);
+check('notifications from one transaction keep their order', notes.length === 2 && notes[0].includes('second in tx'));
+
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);
