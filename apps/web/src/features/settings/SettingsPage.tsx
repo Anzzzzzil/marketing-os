@@ -3,6 +3,8 @@ import { useSession } from '../../lib/session';
 import { useMembers } from '../../lib/queries';
 import { errorMessage } from '../../lib/api';
 import { Avatar, Badge, Card, ErrorState, PageHeader, Spinner } from '../../components/ui';
+import { BrandProfileCard } from './BrandProfileCard';
+import { AiSettingsCard } from './AiSettingsCard';
 
 export function SettingsPage() {
   const { workspace, demoMode, can } = useSession();
@@ -12,7 +14,7 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      <PageHeader title="Settings" description="Workspace details, members and roles." />
+      <PageHeader title="Settings" description="Workspace details, brand profile, Claude assistant, members and roles." />
 
       <Card title="Workspace">
         <dl className="grid gap-4 text-sm sm:grid-cols-3">
@@ -30,6 +32,10 @@ export function SettingsPage() {
           </div>
         </dl>
       </Card>
+
+      <BrandProfileCard />
+
+      {(can('ai:use') || can('ai:manage')) && <AiSettingsCard />}
 
       <Card
         title="Members"

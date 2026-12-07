@@ -33,13 +33,18 @@ await db.exec(`
   create function storage.foldername(name text) returns text[] language sql immutable as
     $$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
   create role authenticated;
+  create role service_role bypassrls;
+  -- Like Supabase: new functions are executable by default, so a migration's
+  -- own REVOKE statements are what restrict them (and are tested below).
+  alter default privileges in schema public grant execute on functions to authenticated, service_role;
+  grant usage on schema auth, storage to authenticated, service_role;
+  grant execute on all functions in schema auth, storage to authenticated, service_role;
 `);
 await db.exec(migration);
 await db.exec(`
-  grant usage on schema public, auth, storage to authenticated;
-  grant all on all tables in schema public, storage to authenticated;
-  grant all on all sequences in schema public to authenticated;
-  grant execute on all functions in schema public, auth, storage to authenticated;
+  grant usage on schema public to authenticated, service_role;
+  grant all on all tables in schema public, storage to authenticated, service_role;
+  grant all on all sequences in schema public to authenticated, service_role;
 `);
 
 const U = {
@@ -60,6 +65,15 @@ for (const [name, id] of Object.entries(U)) {
 
 async function as(user, sql, params = []) {
   await db.exec(`reset role; select set_config('request.jwt.claim.sub', '${user}', false); set role authenticated;`);
+  try {
+    return await db.query(sql, params);
+  } finally {
+    await db.exec('reset role;');
+  }
+}
+/** Run as the API server's service role (no user session). */
+async function asService(sql, params = []) {
+  await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role service_role;`);
   try {
     return await db.query(sql, params);
   } finally {
@@ -376,6 +390,78 @@ check('managers get one team row per person', teamM.length >= 2 && teamM.every((
 const teamV = (await as(U.viewer, `select * from public.team_report($1, $2, $3)`, window)).rows;
 check('viewers get team totals only', teamV.length === 1 && teamV[0].user_id === null && Number(teamV[0].completed) >= 1);
 await expectError('team members cannot open reports', () => as(U.designer, `select * from public.team_report($1, $2, $3)`, window));
+
+console.log('\n-- Phase 5: brand profile --');
+const brandCols = `(workspace_id, name, voice, languages, approved_facts, prohibited_claims)`;
+const brand = (await as(U.manager, `insert into brand_profiles ${brandCols} values ($1, 'Simplex', 'Warm', array['en','ml'], '["Steel frames"]', '["Unbreakable"]') returning *`, [ws])).rows[0];
+check('manager saves the brand profile (recorded as the manager)', brand.updated_by === U.manager && brand.is_default === true);
+await expectError('designer cannot edit the brand profile', () => as(U.designer, `update brand_profiles set voice='x' where id=$1 returning id`, [brand.id]).then((r) => { if (r.rows.length === 0) throw new Error('0 rows'); }));
+await expectError('only one default brand profile per workspace', () => as(U.manager, `insert into brand_profiles (workspace_id, name) values ($1, 'Second')`, [ws]));
+await expectError('only English and Malayalam are allowed', () => as(U.manager, `update brand_profiles set languages=array['fr'] where id=$1`, [brand.id]));
+check('team members can read the brand profile', (await as(U.designer, 'select id from brand_profiles')).rows.length === 1);
+check('outsiders cannot read it', (await as(U.outsider, 'select id from brand_profiles where workspace_id=$1', [ws])).rows.length === 0);
+check('brand profile changes are audited', (await one(`select count(*)::int n from audit_logs where entity='brand_profile'`)).n >= 1);
+
+console.log('\n-- Phase 5: AI settings and the generation log --');
+await expectOk('manager sets the monthly AI budget', () => as(U.manager, `insert into ai_settings (workspace_id, monthly_token_budget) values ($1, 1000)`, [ws]));
+check('creator cannot change the AI budget (0 rows)', (await as(U.creator, `update ai_settings set monthly_token_budget=999999 where workspace_id=$1`, [ws])).affectedRows === 0);
+check('budget change audited', (await one(`select count(*)::int n from audit_logs where entity='ai_settings'`)).n === 1);
+await expectError('nobody inserts AI generations directly', () => as(U.manager, `insert into ai_generations (workspace_id, feature, model, reserved_tokens) values ($1, 'ideas', 'm', 10)`, [ws]));
+
+const reserve = (actor, tokens, wsId = ws) => asService(`select public.ai_reserve($1, $2, 'ideas', 'claude-sonnet-5-5', 'en', 'test', $3, 5000) id`, [wsId, actor, tokens]);
+const settle = (id, status, input, output, uncertain = false, wsId = ws) =>
+  asService(`select public.ai_settle($1, $2, $3, $4, $5, $6, '{"ok":true}', '[]', 0.001, 'USD', '{}', null)`, [id, wsId, status, input, output, uncertain]);
+
+await expectError('signed-in users cannot call ai_reserve', () => as(U.manager, `select public.ai_reserve($1, $2, 'ideas', 'm', 'en', '', 10, 5000)`, [ws, U.manager]));
+await expectError('signed-in users cannot call ai_settle', () => as(U.manager, `select public.ai_settle(gen_random_uuid(), $1, 'draft', 1, 1, false, null, '[]', null, null, null, null)`, [ws]));
+await expectError('forged actor: an outsider cannot reserve', () => reserve(U.outsider, 10));
+await expectError('forged actor: a viewer cannot reserve', () => reserve(U.viewer, 10));
+await expectError('forged actor: a designer (no AI access) cannot reserve', () => reserve(U.designer, 10));
+await expectError('forged actor: an admin of another workspace cannot reserve here', () => reserve(U.outsider, 10, ws));
+await expectError('a reservation must be positive', () => reserve(U.creator, 0));
+
+console.log('\n-- Phase 5: budget reservation and settlement --');
+const g1 = (await reserve(U.creator, 600)).rows[0].id;
+check('creator reserves 600 of 1000 tokens', !!g1);
+await expectError('a second reservation that would pass the budget is refused', () => reserve(U.exec, 500));
+await expectOk('settle the first with actual usage (150 tokens)', () => settle(g1, 'draft', 100, 50));
+const g2 = (await reserve(U.exec, 800)).rows[0].id;
+check('after settling, 150 used + 800 reserved fits the budget', !!g2);
+await expectError('150 used + 800 held + 100 more is refused', () => reserve(U.creator, 100));
+await expectOk('a request that failed before sending releases its reservation', () => settle(g2, 'failed', 0, 0, false));
+const g3 = (await reserve(U.creator, 100)).rows[0].id;
+check('released tokens can be reserved again', !!g3);
+await expectOk('a timed-out request keeps its reservation as used', () => settle(g3, 'failed', 0, 0, true));
+const budgetNow = (await as(U.designer, `select * from public.ai_budget($1, 5000)`, [ws])).rows[0];
+check('budget totals: 150 actual + 100 uncertain = 250 used, none held', Number(budgetNow.used_tokens) === 250 && Number(budgetNow.reserved_tokens) === 0 && Number(budgetNow.monthly_token_budget) === 1000);
+await expectError('a generation can only be settled once', () => settle(g1, 'draft', 1, 1));
+const g4 = (await reserve(U.creator, 50)).rows[0].id;
+await expectError('a generation cannot be settled under another workspace', () => settle(g4, 'draft', 1, 1, false, otherWs));
+await db.query(`update ai_generations set created_at = clock_timestamp() - interval '11 minutes' where id=$1`, [g4]);
+await reserve(U.creator, 10);
+const stale = await one('select status, usage_uncertain from ai_generations where id=$1', [g4]);
+check('a request stuck for 10+ minutes is closed out and its reservation kept', stale.status === 'failed' && stale.usage_uncertain === true);
+check('outsiders cannot read the budget', await as(U.outsider, `select * from public.ai_budget($1, 5000)`, [ws]).then(() => false, () => true));
+
+console.log('\n-- Phase 5: who can see and reject generations --');
+const seen = async (user) => (await as(user, 'select id from ai_generations')).rows.length;
+check('managers see every generation', (await seen(U.manager)) >= 5);
+check('the creator sees only their own', (await as(U.creator, 'select created_by from ai_generations')).rows.every((r) => r.created_by === U.creator));
+check('a designer sees none', (await seen(U.designer)) === 0);
+check('outsiders see none', (await seen(U.outsider)) === 0);
+check('generations cannot be edited directly (0 rows)', (await as(U.manager, `update ai_generations set status='applied' where id=$1`, [g1])).affectedRows === 0);
+check('generations cannot be deleted (0 rows)', (await as(U.manager, `delete from ai_generations where id=$1`, [g1])).affectedRows === 0);
+await expectError("the executive cannot reject the creator's draft", () => as(U.exec, `select public.ai_reject($1, 'no')`, [g1]));
+await expectError('a designer cannot reject drafts', () => as(U.designer, `select public.ai_reject($1, 'no')`, [g1]));
+await expectError('an outsider cannot reject drafts', () => as(U.outsider, `select public.ai_reject($1, 'no')`, [g1]));
+await expectOk('the creator rejects their own draft', () => as(U.creator, `select public.ai_reject($1, 'Off brand')`, [g1]));
+const rej = await one('select status, reviewed_by, review_note from ai_generations where id=$1', [g1]);
+check('rejection records who and why (from the session, not a parameter)', rej.status === 'rejected' && rej.reviewed_by === U.creator && rej.review_note === 'Off brand');
+await expectError('a rejected draft cannot be rejected again', () => as(U.creator, `select public.ai_reject($1, '')`, [g1]));
+await expectError('failed requests are not drafts', () => as(U.manager, `select public.ai_reject($1, '')`, [g2]));
+check('usage summary is for managers', (await as(U.manager, `select * from public.ai_usage_summary($1)`, [ws])).rows.length >= 1);
+await expectError('creators cannot read the usage summary', () => as(U.creator, `select * from public.ai_usage_summary($1)`, [ws]));
+check('AI settlements are audited', (await one(`select count(*)::int n from audit_logs where entity='ai_generation'`)).n >= 5);
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

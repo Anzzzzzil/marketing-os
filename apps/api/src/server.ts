@@ -7,6 +7,18 @@ import type { DataStore } from './lib/types.ts';
 import { createDemoStore } from './lib/demo-store.ts';
 import { createSupabaseStore } from './lib/supabase-store.ts';
 import { registerRoutes } from './routes/index.ts';
+import { aiConfigFrom } from './ai/config.ts';
+import { AiService } from './ai/service.ts';
+import { AnthropicProvider } from './ai/anthropic-provider.ts';
+import { DemoProvider } from './ai/demo-provider.ts';
+import { InMemoryRateLimiter, type RateLimiter } from './ai/rate-limiter.ts';
+import type { AiProvider } from './ai/provider.ts';
+
+/** Test hooks: swap the AI provider or rate limiter. */
+export interface ServerOptions {
+  aiProvider?: AiProvider;
+  rateLimiter?: RateLimiter;
+}
 
 /** Database error codes raised by our triggers and policies, mapped to HTTP. */
 const DB_ERRORS: Record<string, { status: number; error: string }> = {
@@ -18,9 +30,16 @@ const DB_ERRORS: Record<string, { status: number; error: string }> = {
   '23503': { status: 409, error: 'conflict' }, // still referenced elsewhere
 };
 
-export async function buildServer(env: Env, store?: DataStore): Promise<FastifyInstance> {
+export async function buildServer(env: Env, store?: DataStore, options: ServerOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: env.NODE_ENV === 'test' ? false : { level: env.NODE_ENV === 'production' ? 'info' : 'debug' },
+    logger:
+      env.NODE_ENV === 'test'
+        ? false
+        : {
+            level: env.NODE_ENV === 'production' ? 'info' : 'debug',
+            // Never log credentials.
+            redact: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.headers.cookie'],
+          },
     bodyLimit: 1_000_000,
   });
 
@@ -36,9 +55,14 @@ export async function buildServer(env: Env, store?: DataStore): Promise<FastifyI
     store ??
     (env.DEMO_MODE
       ? createDemoStore()
-      : createSupabaseStore(env.SUPABASE_URL as string, env.SUPABASE_ANON_KEY as string));
+      : createSupabaseStore(env.SUPABASE_URL as string, env.SUPABASE_ANON_KEY as string, env.SUPABASE_SERVICE_ROLE_KEY));
 
-  await registerRoutes(app, dataStore, { demoMode: env.DEMO_MODE });
+  const aiConfig = aiConfigFrom(env);
+  const provider =
+    options.aiProvider ?? (aiConfig.provider === 'anthropic' && aiConfig.apiKey ? new AnthropicProvider(aiConfig.apiKey) : new DemoProvider());
+  const ai = new AiService(dataStore, aiConfig, provider, options.rateLimiter ?? new InMemoryRateLimiter(aiConfig.rateLimitPerMinute));
+
+  await registerRoutes(app, dataStore, { demoMode: env.DEMO_MODE, ai });
 
   app.setErrorHandler((error: FastifyError & { dbCode?: string }, req, reply) => {
     const mapped = error.dbCode ? DB_ERRORS[error.dbCode] : undefined;

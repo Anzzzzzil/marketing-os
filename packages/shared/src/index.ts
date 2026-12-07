@@ -8,4 +8,5 @@ export * from './metrics.ts';
 export * from './metric-catalog.ts';
 export * from './target-model.ts';
 export * from './report-model.ts';
+export * from './ai-model.ts';
 export * from './demo.ts';

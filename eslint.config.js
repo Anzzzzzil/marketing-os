@@ -16,7 +16,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/api/**/*.ts', 'packages/**/*.ts', 'supabase/**/*.mjs', '*.config.{js,ts}'],
+    files: ['apps/api/**/*.ts', 'packages/**/*.ts', 'supabase/**/*.mjs', 'scripts/**/*.mjs', '*.config.{js,ts}'],
     languageOptions: { globals: globals.node },
   },
   {

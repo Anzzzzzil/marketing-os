@@ -20,6 +20,7 @@ import {
 import type { AuditEntry, DataStore, Membership } from './types.ts';
 import { createDemoContent } from './demo-content.ts';
 import { createDemoTargets } from './demo-targets.ts';
+import { createDemoAi } from './demo-ai.ts';
 
 interface StoredFile {
   data: Buffer;
@@ -29,6 +30,8 @@ interface StoredFile {
 
 export interface DemoStore extends DataStore {
   auditLog: AuditEntry[];
+  /** Demo-only: AI generation log, for tests. */
+  aiGenerations: import('@mos/shared').AiGeneration[];
   /** Demo-only: resolve a short-lived download token. */
   readFileByToken(token: string): StoredFile | null;
 }
@@ -232,10 +235,14 @@ export function createDemoStore(): DemoStore {
     content: (ws) => contentStore.listContent(ws, { userId: 'u-admin', role: 'super_admin' }),
   });
 
+  const { generations: aiGenerations, ...aiStore } = createDemoAi({ audit: (e) => auditLog.push(e) });
+
   return {
     auditLog,
+    aiGenerations,
     ...contentStore,
     ...targetStore,
+    ...aiStore,
 
     async authenticate({ demoUser: id }) {
       return id && knownUsers.has(id) ? { userId: id } : null;

@@ -1,5 +1,12 @@
 import type {
+  AiFeature,
+  AiGeneration,
+  AiLanguage,
+  AiSettingsInput,
+  AiUsageRow,
   AppNotification,
+  BrandProfile,
+  BrandProfileInput,
   Campaign,
   CampaignInput,
   ContentActivity,
@@ -139,6 +146,26 @@ export interface DataStore {
   /** Per person for managers, one team-wide row (userId null) for everyone else. */
   teamReport(workspaceId: string, window: { from: string; to: string }, actor: Actor): Promise<TeamReportRow[]>;
 
+  // --- Phase 5: Claude assistant ---------------------------------------------
+  /** The workspace's default brand profile, or null when none is saved yet. */
+  getBrandProfile(workspaceId: string, actor: Actor): Promise<BrandProfile | null>;
+  saveBrandProfile(workspaceId: string, input: BrandProfileInput, actor: Actor): Promise<BrandProfile>;
+  aiBudget(workspaceId: string, defaultBudget: number, actor: Actor): Promise<{ monthlyTokenBudget: number; usedTokens: number; reservedTokens: number }>;
+  updateAiSettings(workspaceId: string, input: AiSettingsInput, actor: Actor): Promise<void>;
+  /** Generations the caller may see: their own, or all for managers. */
+  listGenerations(workspaceId: string, actor: Actor): Promise<AiGeneration[]>;
+  getGeneration(workspaceId: string, id: string, actor: Actor): Promise<AiGeneration | null>;
+  rejectGeneration(generation: AiGeneration, note: string, actor: Actor): Promise<void>;
+  aiUsage(workspaceId: string, actor: Actor): Promise<AiUsageRow[]>;
+  /**
+   * Ledger: reserve budget atomically before calling the provider. The actor id
+   * comes from the API's verified session, and the store re-checks membership.
+   * Throws AiBudgetError when the budget would be exceeded.
+   */
+  aiReserve(req: AiReserveRequest): Promise<string>;
+  /** Ledger: replace a reservation with actual usage. Once per generation. */
+  aiSettle(req: AiSettleRequest): Promise<void>;
+
   notifications(workspaceId: string, actor: Actor): Promise<AppNotification[]>;
   markNotificationsRead(workspaceId: string, ids: string[] | 'all', actor: Actor): Promise<void>;
 
@@ -180,3 +207,39 @@ export interface TeamReportRow {
   open: number;
   overdue: number;
 }
+
+export interface AiReserveRequest {
+  workspaceId: string;
+  actorId: string;
+  feature: AiFeature;
+  model: string;
+  language: AiLanguage | null;
+  inputSummary: string;
+  tokens: number;
+  defaultBudget: number;
+}
+
+export interface AiSettleRequest {
+  generationId: string;
+  workspaceId: string;
+  status: 'draft' | 'failed';
+  inputTokens: number;
+  outputTokens: number;
+  usageUncertain: boolean;
+  output: unknown;
+  flags: unknown[];
+  cost: number | null;
+  currency: string | null;
+  pricing: unknown;
+  error: string | null;
+}
+
+/** The workspace's monthly AI budget would be exceeded. */
+export class AiBudgetError extends Error {
+  constructor() {
+    super('The workspace AI budget for this month is used up. A manager can raise it in Settings.');
+  }
+}
+
+/** The AI ledger can't run (e.g. SUPABASE_SERVICE_ROLE_KEY missing). */
+export class AiUnavailableError extends Error {}

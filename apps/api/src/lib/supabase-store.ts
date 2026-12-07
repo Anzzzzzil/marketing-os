@@ -18,6 +18,7 @@ import {
 import type { Actor, DataStore, Membership } from './types.ts';
 import { createSupabaseContent } from './supabase-content.ts';
 import { createSupabaseTargets } from './supabase-targets.ts';
+import { createSupabaseAi } from './supabase-ai.ts';
 
 const BUCKET = 'task-files';
 
@@ -110,7 +111,7 @@ function initialsOf(name: string): string {
   return name.split(/\s+/).map((p) => p[0] ?? '').join('').slice(0, 2).toUpperCase() || '?';
 }
 
-export function createSupabaseStore(url: string, anonKey: string): DataStore {
+export function createSupabaseStore(url: string, anonKey: string, serviceRoleKey?: string): DataStore {
   const base = createClient(url, anonKey, { auth: { persistSession: false } });
 
   const db = (actor: { token?: string }): SupabaseClient => {
@@ -129,6 +130,7 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
   return {
     ...createSupabaseContent(db),
     ...createSupabaseTargets(db),
+    ...createSupabaseAi(db, { url, serviceRoleKey }),
 
     async authenticate({ bearer }) {
       if (!bearer) return null;

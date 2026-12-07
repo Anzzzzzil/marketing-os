@@ -50,6 +50,7 @@ export const PERMISSIONS = [
   'templates:use',
   'analytics:view',
   'ai:use',
+  'ai:manage',
   'targets:view',
   'targets:manage',
   'metrics:record',

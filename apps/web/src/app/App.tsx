@@ -7,11 +7,11 @@ import { AppShell } from './AppShell';
 import { RequireAuth, RequirePermission } from './guards';
 import { LoginPage } from '../features/auth/LoginPage';
 import { OverviewPage } from '../features/overview/OverviewPage';
-import { SettingsPage } from '../features/settings/SettingsPage';
 import { ComingSoonPage } from '../features/ComingSoonPage';
 import { EmptyState, Spinner } from '../components/ui';
 
 // Larger modules load on first visit, keeping the first page load small.
+const SettingsPage = lazy(() => import('../features/settings/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const TasksPage = lazy(() => import('../features/tasks/TasksPage').then((m) => ({ default: m.TasksPage })));
 const TaskDetailPage = lazy(() => import('../features/tasks/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })));
 const StudioPage = lazy(() => import('../features/content/StudioPage').then((m) => ({ default: m.StudioPage })));

@@ -2,7 +2,16 @@
 
 Social media command center for Instagram, Facebook Pages and YouTube: content planning, team tasks, targets, a unified comment inbox and a Claude marketing assistant.
 
-**Status: Phase 2 (Team operations) complete.** Social and analytics numbers are clearly labelled sample data until Supabase and the social platforms are connected.
+**Status: Phases 1-4 complete; Phase 5 (Claude assistant) in progress - milestone M1 (AI foundation) built.** See `CLAUDE.md` for the development summary. Social and analytics numbers are clearly labelled sample data until Supabase and the social platforms are connected.
+
+## Phase 5 - Claude assistant (in progress)
+M1 (AI foundation) adds:
+- **Brand profile** in Settings (voice, languages EN/ML, audience, products, approved facts, prohibited claims, CTAs, hashtags). Everyone reads it; managers edit.
+- **AI providers**: Anthropic (when `ANTHROPIC_API_KEY` is set), a labelled **demo** provider (no network) and a test fake. Models come from `ANTHROPIC_MODEL_DRAFT` / `ANTHROPIC_MODEL_STRATEGY`.
+- **Budgets**: each request reserves its worst-case tokens atomically before calling Claude and settles actual usage after. Timed-out requests keep their reservation (usage uncertain). Model prices are server configuration only.
+- **Safety**: the key stays on the server (`npm run build` scans the browser bundle and fails on leaks); untrusted text is passed as data, never instructions; Claude has no tools; every AI result is a draft.
+- **Limits**: the rate limiter is in-memory (single API server). Automated checks help reviewers but cannot catch every invented fact.
+- **Migrations**: Phase 3/4 files were renamed from future dates to `20261207000003` / `20261207000004` (contents unchanged); Phase 5 is `20261207000005`.
 
 ## What's in Phase 2 - Team operations
 

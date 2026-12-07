@@ -1,7 +1,7 @@
 /**
  * Demo-mode targets and manual metric values (Phase 4). Sample data only:
  * every seeded target and value is labelled "(sample)". The rules match
- * supabase/migrations/20261209000001_targets_reporting.sql.
+ * supabase/migrations/20261207000004_targets_reporting.sql.
  */
 import { randomUUID } from 'node:crypto';
 import {

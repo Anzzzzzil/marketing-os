@@ -8,9 +8,11 @@ import { registerTaskRoutes } from './tasks.ts';
 import { registerContentRoutes } from './content.ts';
 import { registerMediaRoutes } from './media.ts';
 import { registerTargetRoutes } from './targets.ts';
+import { registerAiRoutes } from './ai.ts';
+import type { AiService } from '../ai/service.ts';
 import { parse } from './http.ts';
 
-export async function registerRoutes(app: FastifyInstance, store: DataStore, opts: { demoMode: boolean }) {
+export async function registerRoutes(app: FastifyInstance, store: DataStore, opts: { demoMode: boolean; ai: AiService }) {
   const guards = makeGuards(store, opts);
   const { requireUser, requireWorkspace } = guards;
 
@@ -25,6 +27,7 @@ export async function registerRoutes(app: FastifyInstance, store: DataStore, opt
   await registerContentRoutes(app, store, guards);
   await registerMediaRoutes(app, store, guards);
   await registerTargetRoutes(app, store, guards, opts);
+  await registerAiRoutes(app, store, guards, opts.ai);
 
   // --- Notifications (always your own) ----------------------------------------
   const base = '/api/workspaces/:workspaceId';

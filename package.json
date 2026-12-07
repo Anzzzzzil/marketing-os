@@ -15,7 +15,7 @@
     "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
     "dev:web": "npm run dev --workspace @mos/web",
     "dev:api": "npm run dev --workspace @mos/api",
-    "build": "npm run build --workspace @mos/web",
+    "build": "npm run build --workspace @mos/web && node scripts/check-bundle-secrets.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "test": "vitest run",
