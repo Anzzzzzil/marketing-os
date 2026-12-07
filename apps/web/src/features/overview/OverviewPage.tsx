@@ -5,19 +5,20 @@ import {
   TASK_PLATFORM_LABELS,
   TASK_STATUS_LABELS,
   TASK_STATUSES,
+  formatMetric,
   isOpen,
   isOverdue,
-  targetProgress,
 } from '@mos/shared';
 import { useSession } from '../../lib/session';
 import { useMembers, useTasks } from '../../lib/queries';
 import { useContentList } from '../../lib/content-queries';
+import { useTargets } from '../../lib/target-queries';
+import { OriginTag, TargetProgress, TargetStatusBadge, useScopeLabel } from '../targets/target-ui';
 import { ContentStatusBadge, PlatformChips } from '../content/content-ui';
 import { errorMessage } from '../../lib/api';
 import {
   ACTIVITY,
   ALERTS,
-  TARGET_PULSE,
   kpisFor,
   userById,
   type Alert,
@@ -32,7 +33,6 @@ import {
   EmptyState,
   ErrorState,
   PageHeader,
-  ProgressBar,
   SourceTag,
   Spinner,
   compactSelectClass,
@@ -96,6 +96,9 @@ export function OverviewPage() {
   const [window14] = useState(() => ({ from: new Date().toISOString(), to: new Date(Date.now() + 14 * 86_400_000).toISOString() }));
   const upcoming = useContentList(window14);
   const byId = useMemo(() => memberMap(members.data), [members.data]);
+  // Target pulse: current company and platform targets (personal targets stay on the Targets page).
+  const pulse = useTargets('current', { enabled: can('targets:view') });
+  const scopeOf = useScopeLabel(members.data);
   if (!workspace || !user) return null;
 
   const kpis = kpisFor(workspace.id, dateRange);
@@ -103,7 +106,7 @@ export function OverviewPage() {
   const openTasks = tasks.filter(isOpen);
   const overdue = openTasks.filter((t) => isOverdue(t, now));
   const awaitingReview = tasks.filter((t) => t.status === 'submitted');
-  const targets = TARGET_PULSE[workspace.id] ?? [];
+  const targets = pickPulse(pulse.data?.targets ?? []);
   const alerts: Alert[] = (ALERTS[workspace.id] ?? []).filter((a) => !a.requires || can(a.requires));
   if (overdue.length > 0) {
     const n = overdue.length;
@@ -241,26 +244,56 @@ export function OverviewPage() {
           )}
         </Card>
 
-        <Card title="Target pulse" action={<SourceTag source="demo" />}>
-          {targets.length === 0 ? (
-            <EmptyState title="No targets set">Managers can set targets in Phase 4.</EmptyState>
+        <Card
+          title="Target pulse"
+          action={
+            <span className="flex items-center gap-2">
+              {demoMode && <SourceTag source="demo" />}
+              {can('targets:view') && (
+                <Link to="/targets" className="text-xs font-medium text-brand-700 hover:underline">
+                  All targets
+                </Link>
+              )}
+            </span>
+          }
+        >
+          {!can('targets:view') ? (
+            <EmptyState title="Targets aren't shared with your role" />
+          ) : pulse.isPending ? (
+            <Spinner label="Loading targets…" />
+          ) : pulse.isError ? (
+            <ErrorState message={errorMessage(pulse.error)} onRetry={() => void pulse.refetch()} />
+          ) : targets.length === 0 ? (
+            <EmptyState title="No targets for this period">
+              {can('targets:manage') ? (
+                <Link to="/targets" className="font-medium text-brand-700 hover:underline">
+                  Set company or platform targets
+                </Link>
+              ) : (
+                'Managers set company and platform targets on the Targets page.'
+              )}
+            </EmptyState>
           ) : (
             <ul className="space-y-4">
-              {targets.map((t) => {
-                const pct = targetProgress(t.actual, t.target);
-                return (
-                  <li key={t.label}>
-                    <div className="mb-1 flex justify-between gap-2 text-sm">
-                      <span className="text-slate-700">{t.label}</span>
-                      <span className="shrink-0 tabular-nums text-slate-500">
-                        {formatNumber(t.actual)} / {formatNumber(t.target)}
-                        {t.unit === '%' ? '%' : ''}
-                      </span>
-                    </div>
-                    <ProgressBar value={pct} label={`${t.label}: ${pct ?? 0}% of target`} />
-                  </li>
-                );
-              })}
+              {targets.map((t) => (
+                <li key={t.id}>
+                  <div className="mb-1 flex items-start justify-between gap-2 text-sm">
+                    <Link to={`/targets/${t.id}`} className="min-w-0 text-slate-700 hover:text-brand-700 hover:underline">
+                      <span className="text-slate-400">{scopeOf(t)} · </span>
+                      {t.displayName}
+                    </Link>
+                    <span className="shrink-0 tabular-nums text-slate-500">
+                      {t.evaluation.actual === null ? 'No data' : formatMetric(t.evaluation.actual, t.unit).replace(/ \S+$/, '')} /{' '}
+                      {formatMetric(t.targetValue, t.unit)}
+                    </span>
+                  </div>
+                  <TargetProgress progress={t.evaluation.progress} expected={t.evaluation.expected} label={`${t.displayName}: progress`} />
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <TargetStatusBadge status={t.evaluation.status} />
+                    <OriginTag origin={t.evaluation.origin} />
+                  </div>
+                </li>
+              ))}
             </ul>
           )}
         </Card>
@@ -323,4 +356,19 @@ export function OverviewPage() {
       </div>
     </div>
   );
+}
+
+/**
+ * Target pulse: actual vs target for the company and each platform.
+ * Up to three company targets, then one per platform, topped up to six.
+ */
+function pickPulse<T extends { scope: string; platform: string | null; id: string }>(all: T[]): T[] {
+  const shared = all.filter((t) => t.scope !== 'employee');
+  const picked = shared.filter((t) => t.scope === 'company').slice(0, 3);
+  for (const p of ['instagram', 'facebook', 'youtube']) {
+    const first = shared.find((t) => t.scope === 'platform' && t.platform === p);
+    if (first) picked.push(first);
+  }
+  for (const t of shared) if (picked.length < 6 && !picked.includes(t)) picked.push(t);
+  return picked;
 }

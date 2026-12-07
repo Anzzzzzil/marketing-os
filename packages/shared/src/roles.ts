@@ -52,6 +52,7 @@ export const PERMISSIONS = [
   'ai:use',
   'targets:view',
   'targets:manage',
+  'metrics:record',
   'reports:view',
   'media:view',
   'media:upload',
@@ -87,6 +88,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'inbox:reply',
     'templates:use',
     'ai:use',
+    'metrics:record',
   ],
   viewer: ['content:view', 'analytics:view', 'targets:view', 'reports:view'],
 };

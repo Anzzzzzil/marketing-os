@@ -45,6 +45,8 @@ function useRefresh() {
   return (opts: { media?: boolean; tasks?: boolean } = {}) => {
     void qc.invalidateQueries({ queryKey: contentKeys.all(workspaceId) });
     void qc.invalidateQueries({ queryKey: ['notifications', workspaceId] });
+    // Published content counts toward calculated targets.
+    void qc.invalidateQueries({ queryKey: ['targets', workspaceId] });
     if (opts.media) void qc.invalidateQueries({ queryKey: contentKeys.allMedia(workspaceId) });
     if (opts.tasks) void qc.invalidateQueries({ queryKey: ['tasks', workspaceId] });
   };

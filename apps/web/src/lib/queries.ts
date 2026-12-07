@@ -95,6 +95,8 @@ function useInvalidateTaskData() {
     void qc.invalidateQueries({ queryKey: ['notifications', workspaceId] });
     // Production tasks appear on their content item's page too.
     void qc.invalidateQueries({ queryKey: ['content', workspaceId] });
+    // Completed tasks count toward calculated targets.
+    void qc.invalidateQueries({ queryKey: ['targets', workspaceId] });
     if (taskId) void qc.invalidateQueries({ queryKey: keys.task(workspaceId, taskId) });
   };
 }

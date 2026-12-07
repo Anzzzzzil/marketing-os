@@ -9,6 +9,8 @@ export interface AuthContext {
 
 export interface WorkspaceContext extends Actor {
   workspaceId: string;
+  workspaceName: string;
+  timezone: string;
 }
 
 declare module 'fastify' {
@@ -54,7 +56,9 @@ export function makeGuards(store: DataStore, opts: { demoMode: boolean }) {
       if (anyOf.length > 0 && !anyOf.some((p) => can(membership.role, p))) {
         return reply.code(403).send({ error: 'forbidden', message: 'Your role does not allow this action.' });
       }
-      req.workspace = { ...req.auth, workspaceId, role: membership.role };
+      req.workspace = {
+        ...req.auth, workspaceId, role: membership.role, workspaceName: membership.workspaceName, timezone: membership.timezone,
+      };
     };
   }
 

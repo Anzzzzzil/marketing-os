@@ -24,6 +24,7 @@ import {
   type TaskActivity,
   type TaskAttachment,
   type TaskStatus,
+  TASK_DELIVERABLE_LABELS,
 } from '@mos/shared';
 import { useSession } from '../../lib/session';
 import {
@@ -301,6 +302,10 @@ function TaskDetail({
                 <div>
                   <dt className="text-xs text-slate-500">First submitted</dt>
                   <dd className="text-slate-800">{task.submittedAt ? formatDate(task.submittedAt) : '-'}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-slate-500">Deliverable</dt>
+                  <dd className="text-slate-800">{task.deliverable ? TASK_DELIVERABLE_LABELS[task.deliverable] : '-'}</dd>
                 </div>
               </div>
             </dl>

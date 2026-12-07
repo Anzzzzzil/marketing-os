@@ -14,6 +14,7 @@
     "@mos/shared": "*",
     "@supabase/supabase-js": "^2.120.0",
     "fastify": "^5.12.8",
+    "pdf-lib": "^1.17.1",
     "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },

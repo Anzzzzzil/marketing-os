@@ -9,6 +9,12 @@ import type {
   ContentUpdateInput,
   ContentVariant,
   MediaAsset,
+  MetricEntry,
+  MetricEntryCreateInput,
+  MetricFacts,
+  Target,
+  TargetCreateInput,
+  TargetUpdateInput,
   VariantInput,
   Member,
   Role,
@@ -23,6 +29,8 @@ import type {
 export interface Membership {
   workspaceId: string;
   workspaceName: string;
+  /** IANA time zone used for target periods and reports. */
+  timezone: string;
   role: Role;
 }
 
@@ -114,6 +122,23 @@ export interface DataStore {
   /** Short-lived links to the files, keyed by media id. */
   mediaUrls(assets: MediaAsset[], actor: Actor, opts: { download?: boolean }): Promise<Record<string, string>>;
 
+  // --- Phase 4: targets and reporting ----------------------------------------
+  /** Targets the caller may see (personal targets only for the person and managers). */
+  listTargets(workspaceId: string, actor: Actor): Promise<Target[]>;
+  getTarget(workspaceId: string, targetId: string, actor: Actor): Promise<Target | null>;
+  createTarget(workspaceId: string, input: NewTarget, actor: Actor): Promise<Target>;
+  updateTarget(target: Target, patch: TargetUpdateInput, actor: Actor): Promise<Target>;
+  deleteTarget(target: Target, actor: Actor): Promise<void>;
+  /** Manually entered values the caller may see. */
+  listEntries(workspaceId: string, actor: Actor): Promise<MetricEntry[]>;
+  getEntry(workspaceId: string, entryId: string, actor: Actor): Promise<MetricEntry | null>;
+  createEntry(workspaceId: string, input: MetricEntryCreateInput, actor: Actor): Promise<MetricEntry>;
+  deleteEntry(entry: MetricEntry, actor: Actor): Promise<void>;
+  /** Facts behind calculated metrics; task identities masked for non-managers. */
+  metricFacts(workspaceId: string, window: { from: string; to: string }, actor: Actor): Promise<MetricFacts>;
+  /** Per person for managers, one team-wide row (userId null) for everyone else. */
+  teamReport(workspaceId: string, window: { from: string; to: string }, actor: Actor): Promise<TeamReportRow[]>;
+
   notifications(workspaceId: string, actor: Actor): Promise<AppNotification[]>;
   markNotificationsRead(workspaceId: string, ids: string[] | 'all', actor: Actor): Promise<void>;
 
@@ -142,4 +167,16 @@ export class MediaInUseError extends Error {
   constructor(public usedBy: string[]) {
     super('This file is used in content. Remove it from those posts first.');
   }
+}
+
+export type NewTarget = TargetCreateInput & Pick<Target, 'unit' | 'source' | 'calculation'>;
+
+export interface TeamReportRow {
+  userId: string | null;
+  completed: number;
+  withDue: number;
+  onTime: number;
+  revisions: number;
+  open: number;
+  overdue: number;
 }

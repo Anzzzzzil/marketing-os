@@ -18,13 +18,6 @@ export interface Kpi {
   hint?: string;
 }
 
-export interface TargetPulse {
-  label: string;
-  actual: number;
-  target: number;
-  unit: string;
-}
-
 export interface Alert {
   id: string;
   tone: 'warning' | 'danger' | 'info';
@@ -83,18 +76,6 @@ export function kpisFor(workspaceId: string, range: DateRange): Kpi[] {
       : k,
   );
 }
-
-export const TARGET_PULSE: Record<string, TargetPulse[]> = {
-  'ws-simplex': [
-    { label: 'Company - reels this month', actual: 9, target: 16, unit: 'reels' },
-    { label: 'Instagram - follower growth', actual: 640, target: 1000, unit: 'followers' },
-    { label: 'YouTube - Shorts published', actual: 3, target: 8, unit: 'videos' },
-    { label: 'Inbox - first reply under 2h', actual: 72, target: 90, unit: '%' },
-  ],
-  'ws-fable': [
-    { label: 'Company - posts this month', actual: 6, target: 12, unit: 'posts' },
-  ],
-};
 
 export const ALERTS: Record<string, Alert[]> = {
   'ws-simplex': [

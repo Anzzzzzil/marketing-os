@@ -290,5 +290,92 @@ check("editor can't delete content (0 rows)", (await as(U.editor, `delete from c
 await expectOk('owner deletes own draft', () => as(U.creator, `delete from content_items where id=$1`, [dup.id]));
 check('linked task kept, link cleared', (await one(`select content_id from tasks where title='Edit monsoon reel'`)).content_id === null);
 
+console.log('\n-- Phase 4: metric catalogue --');
+const catalog = await import('../../packages/shared/src/metric-catalog.ts');
+const sqlKeys = (await one('select public.metric_keys() k')).k;
+const sqlManual = (await one('select public.manual_metric_keys() k')).k;
+check('database metric keys match the shared catalogue', JSON.stringify([...sqlKeys].sort()) === JSON.stringify(catalog.METRIC_KEYS.slice().sort()));
+check('database manual metrics match the shared catalogue',
+  JSON.stringify([...sqlManual].sort()) === JSON.stringify(catalog.METRICS.filter((m) => m.origin === 'manual').map((m) => m.key).sort()));
+
+console.log('\n-- Phase 4: targets --');
+const tgCols = `(workspace_id, scope, platform, employee_id, metric_key, display_name, unit, source, period_type, start_date, end_date, target_value, owner_id, created_by)`;
+const insertTarget = (user, v) => as(user, `insert into targets ${tgCols} values ($1,$2,$3,$4,$5,$6,$7,$8,'month','2026-12-01','2026-12-31',$9,$10,$11) returning *`,
+  [ws, v.scope ?? 'company', v.platform ?? null, v.employee ?? null, v.metric ?? 'reels_published', v.name ?? 'Reels', v.unit ?? 'reels', v.source ?? 'calculated', v.value ?? 16, v.owner ?? null, v.createdBy ?? null]);
+const companyTarget = (await insertTarget(U.manager, { createdBy: U.designer, owner: U.exec })).rows[0];
+check('manager creates a company target (creator recorded as the manager)', companyTarget.created_by === U.manager);
+await expectError('designer cannot create targets', () => insertTarget(U.designer, {}));
+await expectError('source must match the metric (calculated metric marked manual)', () => insertTarget(U.manager, { source: 'manual' }));
+await expectError('unknown metrics are refused', () => insertTarget(U.manager, { metric: 'made_up', source: 'manual' }));
+await expectError('company targets cannot name a platform', () => insertTarget(U.manager, { platform: 'instagram' }));
+await expectError('target value must be positive', () => insertTarget(U.manager, { value: 0 }));
+const platformTarget = (await insertTarget(U.manager, { scope: 'platform', platform: 'instagram', metric: 'reach', source: 'manual', unit: 'accounts', value: 50000 })).rows[0];
+const designerTarget = (await insertTarget(U.manager, { scope: 'employee', employee: U.designer, metric: 'designs_completed', unit: 'designs', value: 8 })).rows[0];
+await insertTarget(U.manager, { scope: 'employee', employee: U.editor, metric: 'videos_edited', unit: 'videos', value: 6 });
+await expectError('a viewer cannot have an employee target', () => insertTarget(U.manager, { scope: 'employee', employee: U.viewer }));
+await expectError('a viewer cannot own a target', () => insertTarget(U.manager, { owner: U.viewer }));
+await expectError('an outsider cannot have an employee target', () => insertTarget(U.manager, { scope: 'employee', employee: U.outsider }));
+await expectError('the period must not end before it starts', () => as(U.manager,
+  `insert into targets (workspace_id, scope, metric_key, display_name, unit, source, period_type, start_date, end_date, target_value) values ($1,'company','reels_published','x','reels','calculated','custom','2026-12-10','2026-12-01',5)`, [ws]));
+
+const names = async (user) => (await as(user, 'select metric_key from targets order by metric_key')).rows.map((r) => r.metric_key).join();
+check('manager sees every target', (await names(U.manager)) === 'designs_completed,reach,reels_published,videos_edited');
+check('designer sees shared targets and their own only', (await names(U.designer)) === 'designs_completed,reach,reels_published');
+check('editor sees shared targets and their own only', (await names(U.editor)) === 'reach,reels_published,videos_edited');
+check('viewer sees company and platform targets only', (await names(U.viewer)) === 'reach,reels_published');
+check('outsider sees no targets', (await names(U.outsider)) === '');
+check('viewer can open a platform target', (await as(U.viewer, 'select id from targets where id=$1', [platformTarget.id])).rows.length === 1);
+
+await expectOk('manager raises a target', () => as(U.manager, `update targets set target_value = 20 where id=$1`, [companyTarget.id]));
+await expectError("the metric of a target can't change", () => as(U.manager, `update targets set metric_key='posts_published' where id=$1`, [companyTarget.id]));
+await expectError("the person of a target can't change", () => as(U.manager, `update targets set employee_id=$2 where id=$1`, [designerTarget.id, U.editor]));
+check('designer cannot edit their own target (0 rows)', (await as(U.designer, `update targets set target_value=1 where id=$1`, [designerTarget.id])).affectedRows === 0);
+check('executive cannot delete targets (0 rows)', (await as(U.exec, `delete from targets where id=$1`, [companyTarget.id])).affectedRows === 0);
+check('target changes are audited', (await one(`select count(*)::int n from audit_logs where entity='target' and entity_id=$1`, [companyTarget.id])).n === 2);
+
+console.log('\n-- Phase 4: manual metric values --');
+const entryCols = `(workspace_id, metric_key, scope, platform, employee_id, period_start, period_end, value, recorded_by)`;
+const insertEntry = (user, v) => as(user, `insert into metric_entries ${entryCols} values ($1,$2,$3,$4,$5,'2026-12-01','2026-12-07',$6,$7) returning *`,
+  [ws, v.metric ?? 'reach', v.scope ?? 'platform', v.platform === undefined ? 'instagram' : v.platform, v.employee ?? null, v.value ?? 1200, v.recordedBy ?? null]);
+const reachEntry = (await insertEntry(U.exec, { recordedBy: U.manager })).rows[0];
+check('executive records platform reach (recorded as themselves)', reachEntry.recorded_by === U.exec && reachEntry.source === 'manual');
+await expectError('designer cannot record platform figures', () => insertEntry(U.designer, {}));
+await expectError('viewer cannot record values', () => insertEntry(U.viewer, {}));
+const ownEntry = (await insertEntry(U.designer, { metric: 'replies_sent', scope: 'employee', platform: null, employee: U.designer, value: 14 })).rows[0];
+check('designer records a value for their own personal target', !!ownEntry);
+await expectError("designer cannot record a colleague's values", () => insertEntry(U.designer, { metric: 'replies_sent', scope: 'employee', platform: null, employee: U.editor }));
+await expectError("executive cannot record a colleague's personal values", () => insertEntry(U.exec, { metric: 'replies_sent', scope: 'employee', platform: null, employee: U.designer }));
+await expectError('calculated metrics cannot be entered by hand', () => insertEntry(U.manager, { metric: 'reels_published' }));
+await expectError('negative values are refused', () => insertEntry(U.manager, { value: -5 }));
+check('editor cannot see the designer personal value', (await as(U.editor, `select * from metric_entries where id=$1`, [ownEntry.id])).rows.length === 0);
+check('viewer sees platform values only', (await as(U.viewer, 'select metric_key from metric_entries')).rows.map((r) => r.metric_key).join() === 'reach');
+check('values cannot be edited, only re-recorded (0 rows)', (await as(U.exec, `update metric_entries set value=99999 where id=$1`, [reachEntry.id])).affectedRows === 0);
+check("designer cannot delete the executive's value (0 rows)", (await as(U.designer, `delete from metric_entries where id=$1`, [reachEntry.id])).affectedRows === 0);
+check('designer deletes their own value', (await as(U.designer, `delete from metric_entries where id=$1`, [ownEntry.id])).affectedRows === 1);
+const auditN = await one(`select string_agg(action, ',' order by created_at) a from audit_logs where entity='metric_entry'`);
+check('recording and deleting values is audited', auditN.a === 'metric_entry.recorded,metric_entry.recorded,metric_entry.deleted');
+
+console.log('\n-- Phase 4: calculated facts and team report --');
+const design = (await as(U.manager, `insert into tasks (workspace_id, title, assignee_id, deliverable, due_at) values ($1, 'Diwali poster', $2, 'design', now() + interval '1 day') returning id`, [ws, U.designer])).rows[0].id;
+await expectError('assignee cannot change the deliverable type', () => as(U.designer, `update tasks set deliverable='script' where id=$1`, [design]));
+for (const st of ['in_progress', 'submitted', 'approved', 'completed']) await as(U.manager, `update tasks set status=$2 where id=$1`, [design, st]);
+const window = [ws, new Date(Date.now() - 86_400_000).toISOString(), new Date(Date.now() + 10 * 86_400_000).toISOString()];
+const mFacts = (await as(U.manager, `select public.metric_facts($1, $2, $3) f`, window)).rows[0].f;
+check('facts include published platform versions', mFacts.published.length >= 1 && mFacts.published.every((p) => p.platform && p.format && p.at));
+const doneDesign = mFacts.completedTasks.find((t) => t.deliverable === 'design');
+check('facts include the completed design with its assignee for managers', doneDesign?.assigneeId === U.designer && doneDesign.taskId === design);
+const eFacts = (await as(U.editor, `select public.metric_facts($1, $2, $3) f`, window)).rows[0].f;
+const masked = eFacts.completedTasks.find((t) => t.deliverable === 'design');
+check("colleagues see the count but not whose task it was", !!masked && masked.assigneeId === null && masked.taskId === null);
+const dFacts = (await as(U.designer, `select public.metric_facts($1, $2, $3) f`, window)).rows[0].f;
+check('people see their own completed tasks', dFacts.completedTasks.find((t) => t.deliverable === 'design')?.assigneeId === U.designer);
+await expectError('outsiders cannot read facts', () => as(U.outsider, `select public.metric_facts($1, $2, $3)`, window));
+await expectError('facts need a sensible date window', () => as(U.manager, `select public.metric_facts($1, $3, $2)`, window));
+const teamM = (await as(U.manager, `select * from public.team_report($1, $2, $3)`, window)).rows;
+check('managers get one team row per person', teamM.length >= 2 && teamM.every((r) => r.user_id !== null) && Number(teamM.find((r) => r.user_id === U.designer)?.completed) >= 1);
+const teamV = (await as(U.viewer, `select * from public.team_report($1, $2, $3)`, window)).rows;
+check('viewers get team totals only', teamV.length === 1 && teamV[0].user_id === null && Number(teamV[0].completed) >= 1);
+await expectError('team members cannot open reports', () => as(U.designer, `select * from public.team_report($1, $2, $3)`, window));
+
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

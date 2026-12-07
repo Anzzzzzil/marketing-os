@@ -17,6 +17,8 @@ const TaskDetailPage = lazy(() => import('../features/tasks/TaskDetailPage').the
 const StudioPage = lazy(() => import('../features/content/StudioPage').then((m) => ({ default: m.StudioPage })));
 const ContentDetailPage = lazy(() => import('../features/content/ContentDetailPage').then((m) => ({ default: m.ContentDetailPage })));
 const CalendarPage = lazy(() => import('../features/content/CalendarPage').then((m) => ({ default: m.CalendarPage })));
+const TargetsPage = lazy(() => import('../features/targets/TargetsPage').then((m) => ({ default: m.TargetsPage })));
+const TargetDetailPage = lazy(() => import('../features/targets/TargetDetailPage').then((m) => ({ default: m.TargetDetailPage })));
 const MediaLibraryPage = lazy(() => import('../features/content/MediaLibraryPage').then((m) => ({ default: m.MediaLibraryPage })));
 
 function AppRoutes() {
@@ -26,6 +28,7 @@ function AppRoutes() {
   const studio = findNavItem('studio');
   const calendar = findNavItem('calendar');
   const media = findNavItem('media');
+  const targets = findNavItem('targets');
   // Modules built so far get real pages; the rest show their roadmap phase.
   const later = NAV_ITEMS.filter((i) => i.phase > BUILT_THROUGH_PHASE);
 
@@ -100,6 +103,22 @@ function AppRoutes() {
           element={
             <RequirePermission anyOf={media.anyOf}>
               <MediaLibraryPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="targets"
+          element={
+            <RequirePermission anyOf={targets.anyOf}>
+              <TargetsPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="targets/:targetId"
+          element={
+            <RequirePermission anyOf={['targets:view']}>
+              <TargetDetailPage />
             </RequirePermission>
           }
         />

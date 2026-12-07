@@ -19,6 +19,7 @@ import {
 } from '@mos/shared';
 import type { AuditEntry, DataStore, Membership } from './types.ts';
 import { createDemoContent } from './demo-content.ts';
+import { createDemoTargets } from './demo-targets.ts';
 
 interface StoredFile {
   data: Buffer;
@@ -60,6 +61,7 @@ function baseTask(partial: Partial<Task> & Pick<Task, 'id' | 'workspaceId' | 'ti
     brief: '',
     acceptanceCriteria: '',
     platform: 'internal',
+    deliverable: null,
     assigneeId: null,
     reviewerId: null,
     collaboratorIds: [],
@@ -84,27 +86,27 @@ function baseTask(partial: Partial<Task> & Pick<Task, 'id' | 'workspaceId' | 'ti
 function seedTasks(): Task[] {
   return [
     baseTask({
-      id: 't1', workspaceId: 'ws-simplex', title: 'Reel: steel vs aluminium window strength test',
+      id: 't1', deliverable: 'video_edit', workspaceId: 'ws-simplex', title: 'Reel: steel vs aluminium window strength test',
       brief: 'Side-by-side test showing how our steel frames hold up. 20-30 seconds, vertical.',
       acceptanceCriteria: '- 9:16, under 30s\n- Logo end card\n- Captions burned in',
       platform: 'instagram', assigneeId: 'u-editor', reviewerId: 'u-manager', collaboratorIds: ['u-creator'],
       status: 'in_progress', priority: 'high', progress: 60, startAt: onDay(-3), dueAt: onDay(1), plannedEffortHours: 6,
     }),
     baseTask({
-      id: 't2', workspaceId: 'ws-simplex', contentId: 'c3', title: 'Carousel design: 5 window styles for Kerala homes',
+      id: 't2', deliverable: 'design', workspaceId: 'ws-simplex', contentId: 'c3', title: 'Carousel design: 5 window styles for Kerala homes',
       brief: 'Five slides, one window style each, with a short benefit line.',
       acceptanceCriteria: '- 1080x1350\n- Brand colours only',
       platform: 'instagram', assigneeId: 'u-designer', reviewerId: 'u-manager',
       status: 'submitted', priority: 'medium', progress: 100, dueAt: onDay(0, 18), submittedAt: ago(3), plannedEffortHours: 4,
     }),
     baseTask({
-      id: 't3', workspaceId: 'ws-simplex', contentId: 'c5', title: 'Caption + script: customer site visit story',
+      id: 't3', deliverable: 'script', workspaceId: 'ws-simplex', contentId: 'c5', title: 'Caption + script: customer site visit story',
       brief: 'Script for a 45s reel following a customer through their finished home.',
       platform: 'instagram', assigneeId: 'u-creator', reviewerId: 'u-manager',
       status: 'needs_revision', priority: 'medium', progress: 80, dueAt: onDay(-1), submittedAt: ago(50), revisionCount: 1, plannedEffortHours: 2,
     }),
     baseTask({
-      id: 't4', workspaceId: 'ws-simplex', contentId: 'c4', title: 'YouTube Short: installation time-lapse',
+      id: 't4', deliverable: 'video_edit', workspaceId: 'ws-simplex', contentId: 'c4', title: 'YouTube Short: installation time-lapse',
       platform: 'youtube', assigneeId: 'u-editor', reviewerId: 'u-manager',
       status: 'assigned', priority: 'low', dueAt: onDay(4), plannedEffortHours: 3,
     }),
@@ -120,7 +122,7 @@ function seedTasks(): Task[] {
       status: 'approved', priority: 'medium', progress: 100, dueAt: onDay(2), submittedAt: ago(26),
     }),
     baseTask({
-      id: 't7', workspaceId: 'ws-simplex', title: 'Thumbnail set for project walkthrough',
+      id: 't7', deliverable: 'design', workspaceId: 'ws-simplex', title: 'Thumbnail set for project walkthrough',
       brief: 'Blocked until the walkthrough video is final.',
       platform: 'youtube', assigneeId: 'u-designer', reviewerId: 'u-manager',
       status: 'blocked', priority: 'high', dueAt: onDay(-3),
@@ -131,7 +133,7 @@ function seedTasks(): Task[] {
       status: 'completed', priority: 'low', progress: 100, dueAt: onDay(-4), submittedAt: ago(5 * 24), completedAt: ago(90),
     }),
     baseTask({
-      id: 't9', workspaceId: 'ws-fable', title: 'Blinds colour guide carousel', createdBy: 'u-admin',
+      id: 't9', deliverable: 'design', workspaceId: 'ws-fable', title: 'Blinds colour guide carousel', createdBy: 'u-admin',
       platform: 'instagram', assigneeId: 'u-admin', status: 'in_progress', priority: 'medium', progress: 20, dueAt: onDay(3),
     }),
   ];
@@ -224,10 +226,16 @@ export function createDemoStore(): DemoStore {
     tasks: () => tasks,
   });
   const { onTaskLinked, ...contentStore } = content;
+  const targetStore = createDemoTargets({
+    tasks: () => tasks,
+    activity: () => activity,
+    content: (ws) => contentStore.listContent(ws, { userId: 'u-admin', role: 'super_admin' }),
+  });
 
   return {
     auditLog,
     ...contentStore,
+    ...targetStore,
 
     async authenticate({ demoUser: id }) {
       return id && knownUsers.has(id) ? { userId: id } : null;
@@ -236,7 +244,7 @@ export function createDemoStore(): DemoStore {
     async memberships(userId): Promise<Membership[]> {
       return DEMO_MEMBERSHIPS.filter((m) => m.userId === userId).flatMap((m) => {
         const ws = DEMO_WORKSPACES.find((w) => w.id === m.workspaceId);
-        return ws ? [{ workspaceId: ws.id, workspaceName: ws.name, role: m.role }] : [];
+        return ws ? [{ workspaceId: ws.id, workspaceName: ws.name, timezone: ws.timezone, role: m.role }] : [];
       });
     },
 
@@ -278,7 +286,7 @@ export function createDemoStore(): DemoStore {
       const t = tasks.find((x) => x.id === current.id)!;
       const changed: string[] = [];
       const labels: Record<string, string> = {
-        title: 'title', brief: 'brief', acceptanceCriteria: 'acceptance criteria', platform: 'platform',
+        title: 'title', brief: 'brief', acceptanceCriteria: 'acceptance criteria', platform: 'platform', deliverable: 'deliverable type',
         priority: 'priority', startAt: 'start date', dueAt: 'due date', reviewerId: 'reviewer',
         collaboratorIds: 'collaborators', plannedEffortHours: 'planned effort', progress: 'progress',
       };

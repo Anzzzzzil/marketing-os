@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import type { Role } from './roles.ts';
 import { TASK_PRIORITIES, TASK_STATUSES, type TaskPriority, type TaskStatus } from './tasks.ts';
+import { TASK_DELIVERABLES, type TaskDeliverable } from './metric-catalog.ts';
 
 export const TASK_PLATFORMS = ['instagram', 'facebook', 'youtube', 'cross_platform', 'internal'] as const;
 export type TaskPlatform = (typeof TASK_PLATFORMS)[number];
@@ -27,6 +28,8 @@ export interface Task {
   brief: string;
   acceptanceCriteria: string;
   platform: TaskPlatform;
+  /** What the task produces; used by output targets such as "designs completed". */
+  deliverable: TaskDeliverable | null;
   assigneeId: string | null;
   reviewerId: string | null;
   collaboratorIds: string[];
@@ -125,6 +128,7 @@ export const TaskCreateSchema = z
     brief: longText(5000).default(''),
     acceptanceCriteria: longText(3000).default(''),
     platform: z.enum(TASK_PLATFORMS).default('internal'),
+    deliverable: z.enum(TASK_DELIVERABLES).nullable().default(null),
     assigneeId: id.nullable().default(null),
     reviewerId: id.nullable().default(null),
     collaboratorIds: z.array(id).max(20).default([]),
@@ -151,6 +155,7 @@ export const TaskUpdateSchema = z
     brief: longText(5000),
     acceptanceCriteria: longText(3000),
     platform: z.enum(TASK_PLATFORMS),
+    deliverable: z.enum(TASK_DELIVERABLES).nullable(),
     assigneeId: id.nullable(),
     reviewerId: id.nullable(),
     collaboratorIds: z.array(id).max(20),

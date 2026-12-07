@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
+  TASK_DELIVERABLES,
+  TASK_DELIVERABLE_LABELS,
   TASK_PLATFORMS,
   TASK_PLATFORM_LABELS,
   TASK_PRIORITIES,
@@ -19,6 +21,7 @@ interface FormState {
   brief: string;
   acceptanceCriteria: string;
   platform: Task['platform'];
+  deliverable: string;
   priority: Task['priority'];
   assigneeId: string;
   reviewerId: string;
@@ -36,6 +39,7 @@ function fromTask(task?: Task, initial: TaskFormInitial = {}): FormState {
     brief: task?.brief ?? initial.brief ?? '',
     acceptanceCriteria: task?.acceptanceCriteria ?? '',
     platform: task?.platform ?? initial.platform ?? 'instagram',
+    deliverable: task?.deliverable ?? '',
     priority: task?.priority ?? 'medium',
     assigneeId: task?.assigneeId ?? '',
     reviewerId: task?.reviewerId ?? '',
@@ -77,6 +81,7 @@ export function TaskFormDialog({
       brief: form.brief,
       acceptanceCriteria: form.acceptanceCriteria,
       platform: form.platform,
+      deliverable: form.deliverable || null,
       priority: form.priority,
       assigneeId: form.assigneeId || null,
       reviewerId: form.reviewerId || null,
@@ -183,6 +188,17 @@ export function TaskFormDialog({
             {TASK_PLATFORMS.map((p) => (
               <option key={p} value={p}>
                 {TASK_PLATFORM_LABELS[p]}
+              </option>
+            ))}
+          </select>
+        </Field>
+
+        <Field label="Deliverable type" htmlFor="tf-deliverable" hint="Counts toward targets such as designs completed.">
+          <select id="tf-deliverable" className={inputClass} value={form.deliverable} onChange={(e) => set('deliverable', e.target.value)}>
+            <option value="">Not set</option>
+            {TASK_DELIVERABLES.map((d) => (
+              <option key={d} value={d}>
+                {TASK_DELIVERABLE_LABELS[d]}
               </option>
             ))}
           </select>

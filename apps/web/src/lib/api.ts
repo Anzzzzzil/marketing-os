@@ -65,6 +65,37 @@ export async function apiRequest<T>(
   return data as T;
 }
 
+/**
+ * Download a file the API generates (e.g. a report export). The request
+ * carries the caller's identity like every other API call, so links can't
+ * be shared or guessed.
+ */
+export async function apiDownload(identity: ApiIdentity, path: string, fallbackName: string): Promise<string> {
+  const headers = await authHeaders(identity);
+  let res: Response;
+  try {
+    res = await fetch(path, { headers });
+  } catch {
+    throw new ApiError(0, "Can't reach the server. Check that the API is running (npm run dev) and try again.");
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new ApiError(res.status, data?.message ?? FRIENDLY[res.status] ?? `Download failed (${res.status}).`);
+  }
+  const match = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '');
+  const name = match?.[1] ?? fallbackName;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return 'Something went wrong. Please try again.';

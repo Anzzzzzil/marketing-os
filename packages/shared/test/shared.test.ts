@@ -109,7 +109,7 @@ describe('targetProgress', () => {
 
 const NOW = new Date('2027-01-10T12:00:00Z').getTime();
 const mk = (p: Partial<Task>): Task => ({
-  id: 'x', workspaceId: 'w', contentId: null, title: 't', brief: '', acceptanceCriteria: '', platform: 'internal',
+  id: 'x', workspaceId: 'w', contentId: null, title: 't', brief: '', acceptanceCriteria: '', platform: 'internal', deliverable: null,
   assigneeId: 'a', reviewerId: null, collaboratorIds: [], status: 'in_progress', priority: 'medium',
   progress: null, startAt: null, dueAt: null, plannedEffortHours: null, revisionCount: 0,
   submittedAt: null, completedAt: null, createdBy: null, createdAt: '', updatedAt: '',

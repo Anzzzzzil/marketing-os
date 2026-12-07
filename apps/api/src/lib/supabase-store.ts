@@ -17,11 +17,12 @@ import {
 } from '@mos/shared';
 import type { Actor, DataStore, Membership } from './types.ts';
 import { createSupabaseContent } from './supabase-content.ts';
+import { createSupabaseTargets } from './supabase-targets.ts';
 
 const BUCKET = 'task-files';
 
 const TASK_COLUMNS =
-  'id, workspace_id, content_id, title, brief, acceptance_criteria, platform, assignee_id, reviewer_id, collaborator_ids, status, priority, progress, start_at, due_at, planned_effort_hours, revision_count, submitted_at, completed_at, created_by, created_at, updated_at, comment_count, attachment_count';
+  'id, workspace_id, content_id, title, brief, acceptance_criteria, platform, deliverable, assignee_id, reviewer_id, collaborator_ids, status, priority, progress, start_at, due_at, planned_effort_hours, revision_count, submitted_at, completed_at, created_by, created_at, updated_at, comment_count, attachment_count';
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
@@ -36,6 +37,7 @@ function toTask(r: Row): Task {
     brief: String(r.brief ?? ''),
     acceptanceCriteria: String(r.acceptance_criteria ?? ''),
     platform: r.platform as Task['platform'],
+    deliverable: (str(r.deliverable) as Task['deliverable']) ?? null,
     assigneeId: str(r.assignee_id),
     reviewerId: str(r.reviewer_id),
     collaboratorIds: (r.collaborator_ids as string[] | null) ?? [],
@@ -93,6 +95,7 @@ const COLUMN: Record<keyof TaskUpdateInput, string> = {
   brief: 'brief',
   acceptanceCriteria: 'acceptance_criteria',
   platform: 'platform',
+  deliverable: 'deliverable',
   assigneeId: 'assignee_id',
   reviewerId: 'reviewer_id',
   collaboratorIds: 'collaborator_ids',
@@ -125,6 +128,7 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
 
   return {
     ...createSupabaseContent(db),
+    ...createSupabaseTargets(db),
 
     async authenticate({ bearer }) {
       if (!bearer) return null;
@@ -137,13 +141,13 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
       const data = must(
         await db({ token })
           .from('workspace_members')
-          .select('role, workspace:workspaces(id, name)')
+          .select('role, workspace:workspaces(id, name, timezone)')
           .eq('user_id', userId),
       );
       return (data ?? []).flatMap((row): Membership[] => {
         const ws = Array.isArray(row.workspace) ? row.workspace[0] : row.workspace;
         if (!ws || !isRole(row.role)) return [];
-        return [{ workspaceId: ws.id, workspaceName: ws.name, role: row.role }];
+        return [{ workspaceId: ws.id, workspaceName: ws.name, timezone: ws.timezone || 'Asia/Kolkata', role: row.role }];
       });
     },
 
@@ -190,6 +194,7 @@ export function createSupabaseStore(url: string, anonKey: string): DataStore {
             brief: input.brief,
             acceptance_criteria: input.acceptanceCriteria,
             platform: input.platform,
+            deliverable: input.deliverable,
             assignee_id: input.assigneeId,
             reviewer_id: input.reviewerId,
             collaborator_ids: input.collaboratorIds,

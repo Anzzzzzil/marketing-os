@@ -5,4 +5,7 @@ export * from './platform-rules.ts';
 export * from './content-model.ts';
 export * from './navigation.ts';
 export * from './metrics.ts';
+export * from './metric-catalog.ts';
+export * from './target-model.ts';
+export * from './report-model.ts';
 export * from './demo.ts';
