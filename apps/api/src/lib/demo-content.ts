@@ -122,7 +122,22 @@ type ContentPart = Pick<
 > & {
   /** Called by the task part when a production task is created for content. */
   onTaskLinked: (task: Task, actorId: string) => void;
+  /** Synchronous helpers for the AI store's atomic "Use in Content Studio" (M2). */
+  aiInternals: DemoContentInternals;
 };
+
+type AiVariantFields = Pick<ContentVariant, 'platform' | 'format' | 'title' | 'caption' | 'hashtags' | 'tags'> & { aiGenerationId: string };
+
+/** Synchronous, so a whole apply runs without another request in between. */
+export interface DemoContentInternals {
+  item(workspaceId: string, id: string): Pick<ContentItem, 'id' | 'workspaceId' | 'status' | 'ownerId' | 'reviewerId'> | undefined;
+  campaignIn(workspaceId: string, id: string): boolean;
+  variantOf(contentId: string, platform: string, format: string): Pick<ContentVariant, 'id'> | undefined;
+  /** Inserts a Draft. No reviewer, dates or URL; owner = the actor. */
+  insertDraft(fields: { workspaceId: string; campaignId: string | null; title: string; brief: string; aiGenerationId: string }, actorId: string): string;
+  insertVariant(contentId: string, fields: AiVariantFields, actorId: string): string;
+  replaceVariant(variantId: string, fields: Omit<AiVariantFields, 'platform' | 'format'>, actorId: string): void;
+}
 
 type StoredContent = Omit<ContentItem, 'variants' | 'taskCount'>;
 type StoredMedia = Omit<MediaAsset, 'usageCount'> & { data: Buffer | null };
@@ -201,7 +216,7 @@ export function createDemoContent(ctx: DemoContentContext): ContentPart {
 
   const item = (c: Partial<StoredContent> & Pick<StoredContent, 'id' | 'title' | 'status'>): StoredContent => ({
     workspaceId: 'ws-simplex', campaignId: null, objective: '', brief: '', cta: '', ownerId: 'u-creator', reviewerId: 'u-manager',
-    dueAt: null, publishAt: null, revisionCount: 0, publishedUrl: null, createdBy: 'u-creator', createdAt: ago(200), updatedAt: ago(20),
+    dueAt: null, publishAt: null, revisionCount: 0, publishedUrl: null, aiGenerationId: null, createdBy: 'u-creator', createdAt: ago(200), updatedAt: ago(20),
     ...c,
   });
   items.push(
@@ -216,8 +231,8 @@ export function createDemoContent(ctx: DemoContentContext): ContentPart {
     item({ id: 'c9', workspaceId: 'ws-fable', title: 'Blinds colour guide', status: 'draft', ownerId: 'u-admin', reviewerId: null, createdBy: 'u-admin', publishAt: onDay(4, 18), campaignId: 'cmp-fable-launch' }),
   );
 
-  const variant = (v: Omit<ContentVariant, 'id' | 'updatedAt' | 'title' | 'caption' | 'hashtags' | 'mediaIds'> & Partial<ContentVariant>): ContentVariant => ({
-    id: `var-${v.contentId}-${v.platform}-${v.format}`, title: '', caption: '', hashtags: [], mediaIds: [], updatedAt: ago(30), ...v,
+  const variant = (v: Pick<ContentVariant, 'contentId' | 'platform' | 'format'> & Partial<ContentVariant>): ContentVariant => ({
+    id: `var-${v.contentId}-${v.platform}-${v.format}`, title: '', caption: '', hashtags: [], tags: [], mediaIds: [], aiGenerationId: null, updatedAt: ago(30), ...v,
   });
   variants.push(
     variant({ contentId: 'c1', platform: 'instagram', format: 'reel', caption: 'Every home has a story. Ours starts with windows that stand strong through the monsoon.', hashtags: ['steelwindows', 'keralahomes', 'monsoon'], mediaIds: ['md-reel'] }),
@@ -300,7 +315,7 @@ export function createDemoContent(ctx: DemoContentContext): ContentPart {
       const now = new Date().toISOString();
       const c: StoredContent = {
         id: `c-${randomUUID().slice(0, 8)}`, workspaceId: ws, ...input, ownerId: input.ownerId ?? actor.userId,
-        revisionCount: 0, publishedUrl: null, createdBy: actor.userId, createdAt: now, updatedAt: now,
+        revisionCount: 0, publishedUrl: null, aiGenerationId: null, createdBy: actor.userId, createdAt: now, updatedAt: now,
       };
       items.push(c);
       log(c, { event: 'created' }, actor.userId);
@@ -351,13 +366,14 @@ export function createDemoContent(ctx: DemoContentContext): ContentPart {
         publishAt: null,
         revisionCount: 0,
         publishedUrl: null,
+        aiGenerationId: null,
         createdBy: actor.userId,
         createdAt: now,
         updatedAt: now,
       };
       items.push(copy);
       for (const v of variants.filter((x) => x.contentId === source.id)) {
-        variants.push({ ...structuredClone(v), id: `var-${randomUUID().slice(0, 8)}`, contentId: copy.id, updatedAt: now });
+        variants.push({ ...structuredClone(v), id: `var-${randomUUID().slice(0, 8)}`, contentId: copy.id, aiGenerationId: null, updatedAt: now });
       }
       log(copy, { event: 'duplicated', detail: { from: source.id } }, actor.userId);
       return view(copy);
@@ -381,7 +397,7 @@ export function createDemoContent(ctx: DemoContentContext): ContentPart {
       return variants.filter((v) => v.contentId === current.id).map((v) => structuredClone(v));
     },
     async createVariant(current, input, actor) {
-      const v: ContentVariant = { id: `var-${randomUUID().slice(0, 8)}`, contentId: current.id, ...input, updatedAt: new Date().toISOString() };
+      const v: ContentVariant = { id: `var-${randomUUID().slice(0, 8)}`, contentId: current.id, ...input, aiGenerationId: null, updatedAt: new Date().toISOString() };
       variants.push(v);
       log(find(current.id), { event: 'variant_saved', detail: { platform: v.platform, format: v.format } }, actor.userId);
       return structuredClone(v);
@@ -440,6 +456,37 @@ export function createDemoContent(ctx: DemoContentContext): ContentPart {
         )}`;
       }
       return out;
+    },
+
+    aiInternals: {
+      item(ws, id) {
+        const c = items.find((x) => x.workspaceId === ws && x.id === id);
+        return c && { id: c.id, workspaceId: c.workspaceId, status: c.status, ownerId: c.ownerId, reviewerId: c.reviewerId };
+      },
+      campaignIn: (ws, id) => campaigns.some((c) => c.workspaceId === ws && c.id === id),
+      variantOf: (contentId, platform, format) => variants.find((v) => v.contentId === contentId && v.platform === platform && v.format === format),
+      insertDraft(fields, actorId) {
+        const now = new Date().toISOString();
+        const c: StoredContent = {
+          id: `c-${randomUUID().slice(0, 8)}`, workspaceId: fields.workspaceId, campaignId: fields.campaignId, title: fields.title,
+          objective: '', brief: fields.brief, cta: '', ownerId: actorId, reviewerId: null, status: 'draft', dueAt: null, publishAt: null,
+          revisionCount: 0, publishedUrl: null, aiGenerationId: fields.aiGenerationId, createdBy: actorId, createdAt: now, updatedAt: now,
+        };
+        items.push(c);
+        log(c, { event: 'created' }, actorId);
+        return c.id;
+      },
+      insertVariant(contentId, fields, actorId) {
+        const v: ContentVariant = { id: `var-${randomUUID().slice(0, 8)}`, contentId, mediaIds: [], updatedAt: new Date().toISOString(), ...fields };
+        variants.push(v);
+        log(find(contentId), { event: 'variant_saved', detail: { platform: v.platform, format: v.format } }, actorId);
+        return v.id;
+      },
+      replaceVariant(variantId, fields, actorId) {
+        const v = variants.find((x) => x.id === variantId)!;
+        Object.assign(v, fields, { updatedAt: new Date().toISOString() });
+        log(find(v.contentId), { event: 'variant_saved', detail: { platform: v.platform, format: v.format } }, actorId);
+      },
     },
 
     onTaskLinked(task, actorId) {

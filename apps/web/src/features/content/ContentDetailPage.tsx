@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, CalendarClock, Copy, ExternalLink, ListChecks, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Copy, ExternalLink, ListChecks, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   CONTENT_FORMAT_LABELS,
   CONTENT_PLATFORM_LABELS,
@@ -15,6 +15,8 @@ import {
   readyToSubmit,
   type ContentActivity,
   type ContentDetailResponse,
+  type ContentFormat,
+  type ContentPlatform,
   type ContentStatus,
   type Member,
 } from '@mos/shared';
@@ -30,6 +32,7 @@ import {
   useUpdateContent,
 } from '../../lib/content-queries';
 import { useCreateTask, useMembers } from '../../lib/queries';
+import { useGeneration } from '../../lib/ai-queries';
 import { ApiError, errorMessage } from '../../lib/api';
 import { formatDate, formatDateTime } from '../../lib/format';
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Spinner, inputClass } from '../../components/ui';
@@ -40,7 +43,7 @@ import { PersonChip, StatusBadge, memberMap } from '../tasks/task-ui';
 import { ContentFormDialog } from './ContentFormDialog';
 import { RescheduleDialog } from './RescheduleDialog';
 import { VariantEditor } from './VariantEditor';
-import { ContentStatusBadge, PlatformChip, formatPublish } from './content-ui';
+import { AiDraftedChip, ContentStatusBadge, PlatformChip, formatPublish } from './content-ui';
 
 const ACTION_LABEL = (from: ContentStatus, to: ContentStatus): string => {
   switch (to) {
@@ -49,13 +52,13 @@ const ACTION_LABEL = (from: ContentStatus, to: ContentStatus): string => {
     case 'planned':
       return from === 'draft' ? 'Mark as planned' : 'Back to planned';
     case 'in_production':
-      return from === 'approved' ? 'Reopen for changes' : from === 'needs_revision' ? 'Resume production' : 'Start production';
+      return from === 'needs_revision' ? 'Resume production' : 'Start production';
     case 'submitted':
       return 'Submit for review';
     case 'approved':
       return from === 'submitted' ? 'Approve' : from === 'scheduled' ? 'Unschedule' : 'Back to approved';
     case 'needs_revision':
-      return 'Request changes';
+      return from === 'approved' ? 'Reopen for changes' : 'Request changes';
     case 'scheduled':
       return from === 'failed' ? 'Schedule again' : 'Schedule';
     case 'published':
@@ -112,7 +115,8 @@ export function ContentDetailPage() {
     return <ErrorState message={errorMessage(error)} onRetry={() => void refetch()} />;
   }
   if (!data) return null;
-  return <Detail data={data} memberList={members.data ?? []} />;
+  // Keyed by content: tabs and unsaved editor state never carry over to another item.
+  return <Detail key={data.content.id} data={data} memberList={members.data ?? []} />;
 }
 
 function Detail({ data, memberList }: { data: ContentDetailResponse; memberList: Member[] }) {
@@ -121,6 +125,15 @@ function Detail({ data, memberList }: { data: ContentDetailResponse; memberList:
   const navigate = useNavigate();
   const members = useMemo(() => memberMap(memberList), [memberList]);
   const campaigns = useCampaigns();
+  // An AI idea's suggested platform and format, used for the first version only.
+  const ideaGen = useGeneration(
+    content.aiGenerationId && variants.length === 0 && role && can(role, 'ai:use') ? content.aiGenerationId : null,
+  );
+  const ideaPayload = ideaGen.data?.feature === 'ideas' && ideaGen.data.appliedVariation !== null
+    ? ideaGen.data.review[ideaGen.data.appliedVariation]?.payload
+    : undefined;
+  const suggestion: { platform: ContentPlatform; format: ContentFormat } | null =
+    ideaPayload?.kind === 'idea' && ideaPayload.platform && ideaPayload.format ? { platform: ideaPayload.platform, format: ideaPayload.format } : null;
   const [now] = useState(() => Date.now());
   const [tab, setTab] = useState<string>(variants[0]?.id ?? 'new');
   const [dialog, setDialog] = useState<null | 'edit' | 'revise' | 'publish' | 'reschedule' | 'task'>(null);
@@ -183,6 +196,7 @@ function Detail({ data, memberList }: { data: ContentDetailResponse; memberList:
           <h1 className="text-xl font-semibold break-words text-slate-900">{content.title}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
             <ContentStatusBadge status={content.status} />
+            {(content.aiGenerationId || variants.some((v) => v.aiGenerationId)) && <AiDraftedChip />}
             {variants.map((v) => (
               <PlatformChip key={v.id} platform={v.platform} format={v.format} />
             ))}
@@ -193,6 +207,14 @@ function Detail({ data, memberList }: { data: ContentDetailResponse; memberList:
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          {can(role, 'ai:use') && content.status === 'draft' && editable && (
+            <Link
+              to={`/ai?${new URLSearchParams({ contentId: content.id, ...(current ? { platform: current.platform, format: current.format } : {}) })}`}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50"
+            >
+              <Sparkles size={15} aria-hidden /> Draft with AI
+            </Link>
+          )}
           {editable && (
             <Button variant="secondary" onClick={() => setDialog('edit')}>
               <Pencil size={15} aria-hidden /> Edit details
@@ -297,9 +319,12 @@ function Detail({ data, memberList }: { data: ContentDetailResponse; memberList:
               />
             ) : editable ? (
               <VariantEditor
-                key={`new-${variants.length}`}
+                key={`new-${content.id}-${variants.length}-${suggestion ? `${suggestion.platform}:${suggestion.format}` : 'default'}`}
                 library={media}
                 taken={taken}
+                initialPlatform={suggestion?.platform}
+                initialFormat={suggestion?.format}
+                note={suggestion ? `Suggested by the AI idea: ${CONTENT_PLATFORM_LABELS[suggestion.platform]} ${CONTENT_FORMAT_LABELS[suggestion.format]}` : undefined}
                 editable
                 accountName={accountName}
                 onSave={async (input) => {
@@ -454,9 +479,14 @@ function Detail({ data, memberList }: { data: ContentDetailResponse; memberList:
       {dialog === 'reschedule' && <RescheduleDialog item={content} onClose={() => setDialog(null)} />}
       {dialog === 'revise' && (
         <NoteDialog
-          title="Request changes"
+          title={content.status === 'approved' ? 'Reopen for changes' : 'Request changes'}
           label="What needs to change?"
-          hint="The owner sees this in their notifications and in the history."
+          hint={
+            // Nobody is notified about their own action (same rule as everywhere else).
+            content.ownerId === user.id
+              ? 'You own this content, so no notification is sent. The note is saved in the history.'
+              : 'The owner sees this in their notifications and in the history.'
+          }
           required
           confirm="Send back for changes"
           busy={status.isPending}

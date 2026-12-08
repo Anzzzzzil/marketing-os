@@ -5,8 +5,11 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const dist = new URL('../apps/web/dist/', import.meta.url).pathname;
+// Resolve relative to this script (not the working directory). fileURLToPath
+// decodes %20 and gives a proper Windows path (C:\...\MARKETING OS\...).
+const dist = fileURLToPath(new URL('../apps/web/dist/', import.meta.url));
 const FORBIDDEN = [
   /sk-ant-[a-z0-9]/i,
   /api\.anthropic\.com/i,
@@ -32,8 +35,8 @@ function files(dir) {
 let all;
 try {
   all = files(dist);
-} catch {
-  console.error('check-bundle-secrets: apps/web/dist not found - run the web build first.');
+} catch (err) {
+  console.error(`check-bundle-secrets: can't read ${dist} (${err.code ?? err.message}) - run the web build first.`);
   process.exit(1);
 }
 const hits = [];

@@ -10,6 +10,8 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public field?: string,
+    /** Machine-readable code from the API (e.g. "stale_content"), when given. */
+    public code?: string,
   ) {
     super(message);
   }
@@ -58,9 +60,9 @@ export async function apiRequest<T>(
   }
 
   if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch(() => null)) as { message?: string; field?: string } | null;
+  const data = (await res.json().catch(() => null)) as { message?: string; field?: string; error?: string } | null;
   if (!res.ok) {
-    throw new ApiError(res.status, data?.message ?? FRIENDLY[res.status] ?? `Request failed (${res.status}).`, data?.field);
+    throw new ApiError(res.status, data?.message ?? FRIENDLY[res.status] ?? `Request failed (${res.status}).`, data?.field, data?.error);
   }
   return data as T;
 }

@@ -17,6 +17,8 @@ import {
   type AiLanguage,
   type AiModelRole,
   type AiStatus,
+  type DraftRequest,
+  type VariationReview,
 } from '@mos/shared';
 import type { DataStore } from '../lib/types.ts';
 import { AiBudgetError, AiUnavailableError } from '../lib/types.ts';
@@ -53,7 +55,32 @@ export interface AiRunRequest<T> {
   maxTokens: number;
   /** Optional review flags computed from the validated output (M2+). */
   flags?: (output: T) => unknown[];
+  /** M2: per-variation review records built from the validated output. */
+  review?: (output: T) => VariationReview[];
+  /** M2: the cleaned request, stored for regeneration. */
+  request?: DraftRequest;
+  /** M2: the generation this regenerates. */
+  parentId?: string | null;
 }
+
+/**
+ * JSON Schema keywords the structured-output API doesn't accept. They are
+ * moved into the field's description for the model; the server's zod schema
+ * still enforces them on every answer.
+ */
+const UNSUPPORTED_KEYWORDS: Record<string, (v: unknown) => string> = {
+  minLength: (v) => `at least ${v} characters`,
+  maxLength: (v) => `at most ${v} characters`,
+  minimum: (v) => `minimum ${v}`,
+  maximum: (v) => `maximum ${v}`,
+  exclusiveMinimum: (v) => `greater than ${v}`,
+  exclusiveMaximum: (v) => `less than ${v}`,
+  multipleOf: (v) => `a multiple of ${v}`,
+  minItems: (v) => `at least ${v} items`,
+  maxItems: (v) => `at most ${v} items`,
+  pattern: (v) => `matching ${v}`,
+  format: (v) => `format ${v}`,
+};
 
 /** JSON schema for structured output: objects closed, no $schema key. */
 export function toOutputSchema(schema: ZodType): Record<string, unknown> {
@@ -62,10 +89,19 @@ export function toOutputSchema(schema: ZodType): Record<string, unknown> {
     if (Array.isArray(node)) return node.map(walk);
     if (!node || typeof node !== 'object') return node;
     const out: Record<string, unknown> = {};
+    const notes: string[] = [];
+    const isSchema = 'type' in node || 'enum' in node || 'anyOf' in node || 'const' in node;
     for (const [k, v] of Object.entries(node)) {
       if (k === '$schema') continue;
-      out[k] = walk(v);
+      if (isSchema && UNSUPPORTED_KEYWORDS[k] && typeof v !== 'object') {
+        notes.push(UNSUPPORTED_KEYWORDS[k](v));
+        continue;
+      }
+      out[k] = k === 'properties' && v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([name, child]) => [name, walk(child)]))
+        : walk(v);
     }
+    if (notes.length) out.description = [out.description, `(${notes.join(', ')})`].filter(Boolean).join(' ');
     if (out.type === 'object') out.additionalProperties = false;
     return out;
   };
@@ -149,10 +185,15 @@ export class AiService {
         inputSummary: req.inputSummary,
         tokens: reserve,
         defaultBudget: this.config.defaultMonthlyBudget,
+        request: req.request ?? null,
+        parentId: req.parentId ?? null,
       });
     } catch (err) {
       if (err instanceof AiBudgetError) throw new AiError(429, 'budget_exhausted', err.message);
       if (err instanceof AiUnavailableError) throw new AiError(503, 'ai_unavailable', err.message);
+      const code = (err as { statusCode?: number }).statusCode;
+      if (code === 403) throw new AiError(403, 'forbidden', 'Only the person who generated this, or a manager, can regenerate it.');
+      if (code === 404) throw new AiError(404, 'not_found', 'AI draft not found.');
       throw err;
     }
 
@@ -195,10 +236,11 @@ export class AiService {
 
     // 5. Settle with actual usage and save the draft.
     const flags = req.flags ? req.flags(parsed.data) : [];
+    const review = req.review ? req.review(parsed.data) : [];
     await this.store.aiSettle({
       generationId, workspaceId: ctx.workspaceId, status: 'draft',
       inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, usageUncertain: false,
-      output: parsed.data, flags,
+      output: parsed.data, flags, review,
       cost: this.provider.mode === 'live' ? estimateCost(result.usage, price) : null,
       currency: this.provider.mode === 'live' ? (price?.currency ?? null) : null,
       pricing: this.provider.mode === 'live' ? price : null, error: null,

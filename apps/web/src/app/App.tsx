@@ -19,6 +19,7 @@ const ContentDetailPage = lazy(() => import('../features/content/ContentDetailPa
 const CalendarPage = lazy(() => import('../features/content/CalendarPage').then((m) => ({ default: m.CalendarPage })));
 const TargetsPage = lazy(() => import('../features/targets/TargetsPage').then((m) => ({ default: m.TargetsPage })));
 const TargetDetailPage = lazy(() => import('../features/targets/TargetDetailPage').then((m) => ({ default: m.TargetDetailPage })));
+const AiStudioPage = lazy(() => import('../features/ai/AiStudioPage').then((m) => ({ default: m.AiStudioPage })));
 const MediaLibraryPage = lazy(() => import('../features/content/MediaLibraryPage').then((m) => ({ default: m.MediaLibraryPage })));
 
 function AppRoutes() {
@@ -29,6 +30,7 @@ function AppRoutes() {
   const calendar = findNavItem('calendar');
   const media = findNavItem('media');
   const targets = findNavItem('targets');
+  const ai = findNavItem('ai');
   // Modules built so far get real pages; the rest show their roadmap phase.
   const later = NAV_ITEMS.filter((i) => i.phase > BUILT_THROUGH_PHASE);
 
@@ -103,6 +105,14 @@ function AppRoutes() {
           element={
             <RequirePermission anyOf={media.anyOf}>
               <MediaLibraryPage />
+            </RequirePermission>
+          }
+        />
+        <Route
+          path="ai"
+          element={
+            <RequirePermission anyOf={ai.anyOf}>
+              <AiStudioPage />
             </RequirePermission>
           }
         />

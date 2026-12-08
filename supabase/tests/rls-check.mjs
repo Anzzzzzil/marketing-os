@@ -32,17 +32,18 @@ await db.exec(`
   alter table storage.objects enable row level security;
   create function storage.foldername(name text) returns text[] language sql immutable as
     $$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
+  create role anon;
   create role authenticated;
   create role service_role bypassrls;
   -- Like Supabase: new functions are executable by default, so a migration's
   -- own REVOKE statements are what restrict them (and are tested below).
-  alter default privileges in schema public grant execute on functions to authenticated, service_role;
-  grant usage on schema auth, storage to authenticated, service_role;
-  grant execute on all functions in schema auth, storage to authenticated, service_role;
+  alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+  grant usage on schema auth, storage to anon, authenticated, service_role;
+  grant execute on all functions in schema auth, storage to anon, authenticated, service_role;
 `);
 await db.exec(migration);
 await db.exec(`
-  grant usage on schema public to authenticated, service_role;
+  grant usage on schema public to anon, authenticated, service_role;
   grant all on all tables in schema public, storage to authenticated, service_role;
   grant all on all sequences in schema public to authenticated, service_role;
 `);
@@ -74,6 +75,15 @@ async function as(user, sql, params = []) {
 /** Run as the API server's service role (no user session). */
 async function asService(sql, params = []) {
   await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role service_role;`);
+  try {
+    return await db.query(sql, params);
+  } finally {
+    await db.exec('reset role;');
+  }
+}
+/** Run with no session at all (Supabase's anon key). */
+async function asAnon(sql, params = []) {
+  await db.exec(`reset role; select set_config('request.jwt.claim.sub', '', false); set role anon;`);
   try {
     return await db.query(sql, params);
   } finally {
@@ -462,6 +472,239 @@ await expectError('failed requests are not drafts', () => as(U.manager, `select 
 check('usage summary is for managers', (await as(U.manager, `select * from public.ai_usage_summary($1)`, [ws])).rows.length >= 1);
 await expectError('creators cannot read the usage summary', () => as(U.creator, `select * from public.ai_usage_summary($1)`, [ws]));
 check('AI settlements are audited', (await one(`select count(*)::int n from audit_logs where entity='ai_generation'`)).n >= 5);
+
+console.log('\n-- Phase 5 M2: SECURITY DEFINER functions and EXECUTE rights --');
+const definers = (await db.query(`
+  select p.oid::regprocedure::text sig, p.proname, coalesce(array_to_string(p.proconfig, ','), '') cfg
+  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.prosecdef`)).rows;
+const unpinned = definers.filter((d) => !d.cfg.includes('search_path='));
+check(`every SECURITY DEFINER function pins its search_path (${definers.length} checked)`, unpinned.length === 0 || console.log('  unpinned:', unpinned.map((d) => d.sig)));
+const M2_FUNCS = ['ai_reserve', 'ai_settle', 'ai_save_edit', 'ai_acknowledge_flags', 'ai_apply_generation', 'protect_ai_marker', 'ai_is_manager_of'];
+const m2defs = definers.filter((d) => M2_FUNCS.includes(d.proname));
+check('M2 functions (and recreated ai_reserve/ai_settle) use an empty search_path', m2defs.length === M2_FUNCS.length && m2defs.every((d) => d.cfg === 'search_path=""'));
+
+const SIG = {
+  reserve: 'public.ai_reserve(uuid, uuid, text, text, text, text, integer, bigint, jsonb, uuid)',
+  settle: 'public.ai_settle(uuid, uuid, text, integer, integer, boolean, jsonb, jsonb, numeric, text, jsonb, text, jsonb)',
+  saveEdit: 'public.ai_save_edit(uuid, uuid, uuid, jsonb, jsonb, jsonb)',
+  ack: 'public.ai_acknowledge_flags(uuid, integer, text, text[])',
+  apply: 'public.ai_apply_generation(uuid, integer, text, text, uuid, text, uuid, boolean)',
+  marker: 'public.protect_ai_marker()',
+  isManager: 'public.ai_is_manager_of(uuid, uuid)',
+  flagIds: 'public.ai_flag_ids(jsonb)',
+};
+const may = async (role, fn) => (await one(`select has_function_privilege($1, $2, 'execute') ok`, [role, fn])).ok;
+const expected = {
+  reserve: [false, false, true], settle: [false, false, true], saveEdit: [false, false, true],
+  ack: [false, true, false], apply: [false, true, false],
+  marker: [false, false, false], isManager: [false, false, false], flagIds: [false, false, false],
+};
+for (const [key, [anon, auth, service]] of Object.entries(expected)) {
+  const got = [await may('anon', SIG[key]), await may('authenticated', SIG[key]), await may('service_role', SIG[key])];
+  check(`EXECUTE on ${key}: anon=${anon} authenticated=${auth} service_role=${service}`, JSON.stringify(got) === JSON.stringify([anon, auth, service]));
+}
+const publicGrants = (await db.query(`
+  select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace, aclexplode(p.proacl) a
+  where n.nspname = 'public' and p.proname = any($1) and a.grantee = 0`, [Object.values(SIG).map((s) => s.slice(7, s.indexOf('(')))])).rows;
+check('no M2 function is executable by PUBLIC', publicGrants.length === 0);
+const denied = async (label, fn) => {
+  try { await fn(); failures++; console.log('FAIL', label, '- expected permission denied'); }
+  catch (e) { if (/permission denied/i.test(e.message)) console.log('PASS', label); else { failures++; console.log('FAIL', label, '-', e.message); } }
+};
+const fakeHash = 'f'.repeat(64);
+for (const [who, run] of [['anon', asAnon], ['a signed-in manager', (q, p) => as(U.manager, q, p)]]) {
+  await denied(`${who} cannot call ai_reserve`, () => run(`select public.ai_reserve($1, $2, 'caption', 'm', 'en', '', 10, 5000, null, null)`, [ws, U.manager]));
+  await denied(`${who} cannot call ai_settle`, () => run(`select public.ai_settle(gen_random_uuid(), $1, 'draft', 1, 1, false, '{}', '[]', null, null, null, null, '[]')`, [ws]));
+  await denied(`${who} cannot call ai_save_edit (even naming themselves)`, () => run(`select public.ai_save_edit(gen_random_uuid(), $1, $2, '{}', '[]', '[]')`, [ws, U.manager]));
+  await denied(`${who} cannot call internal helpers`, () => run(`select public.ai_is_manager_of($1, $2)`, [ws, U.manager]));
+}
+await denied('anon cannot acknowledge flags', () => asAnon(`select public.ai_acknowledge_flags(gen_random_uuid(), 0, $1, '{}')`, [fakeHash]));
+await denied('anon cannot apply drafts', () => asAnon(`select public.ai_apply_generation(gen_random_uuid(), 0, $1, 'new_content')`, [fakeHash]));
+
+console.log('\n-- Phase 5 M2: drafts, edits and acknowledgements --');
+const { createHash } = await import('node:crypto');
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+await db.query(`update ai_settings set monthly_token_budget = 10000000 where workspace_id = $1`, [ws]);
+const variantPayload = (over = {}) => ({ kind: 'variant', platform: 'youtube', format: 'short', title: 'Rain test', caption: 'Steel holds.', hashtags: ['കേരളം'], tags: ['steel windows'], brief: 'Script', ...over });
+const reviewItem = (index, payload, flags = [], blocked = false) => ({ index, hash: sha(JSON.stringify(payload) + index), payload, flags, issues: [], blocked });
+const priceFlag = { id: 'price:0', category: 'price', match: '₹999', reason: 'r', approvedFact: false };
+const draftReview = (seed = '') => [
+  reviewItem(0, variantPayload({ caption: `Only ₹999 ${seed}` }), [priceFlag]),
+  reviewItem(1, variantPayload({ caption: `No claims ${seed}` })),
+  reviewItem(2, variantPayload({ title: 'T'.repeat(120) }), [], true),
+];
+const newDraft = async (actor, review, wsId = ws, parent = null) => {
+  const id = (await asService(`select public.ai_reserve($1, $2, 'youtube_description', 'm', 'en', 'test', 100, 5000, $3, $4) id`,
+    [wsId, actor, { feature: 'youtube_description', platform: 'youtube', format: 'short' }, parent])).rows[0].id;
+  await asService(`select public.ai_settle($1, $2, 'draft', 10, 10, false, '{"variations":[]}', '[]', null, null, null, null, $3)`, [id, wsId, JSON.stringify(review)]);
+  return id;
+};
+const rev1 = draftReview('a');
+const d1 = await newDraft(U.creator, rev1);
+check('a settled draft stores its review records', (await one('select jsonb_array_length(review_state) n, request->>$2 f from ai_generations where id=$1', [d1, 'feature'])).n === 3);
+const ack = (user, gen, i, hash, ids) => as(user, `select public.ai_acknowledge_flags($1, $2, $3, $4)`, [gen, i, hash, ids]);
+const apply = (user, gen, i, hash, target = 'new_content', content = null, title = null, campaign = null, replace = false) =>
+  as(user, `select public.ai_apply_generation($1, $2, $3, $4, $5, $6, $7, $8) r`, [gen, i, hash, target, content, title, campaign, replace]);
+const refused = async (label, code, fn) => {
+  try { await fn(); failures++; console.log('FAIL', label, '- expected', code); }
+  catch (e) { if (e.message.includes(code)) console.log('PASS', label); else { failures++; console.log('FAIL', label, '-', e.message); } }
+};
+
+await refused('apply without acknowledging the flags is refused', 'acknowledgement_required', () => apply(U.creator, d1, 0, rev1[0].hash));
+await refused('acknowledging with an old or made-up hash is refused', 'stale_content', () => ack(U.creator, d1, 0, fakeHash, ['price:0']));
+await refused('acknowledging only some of the flags is refused', 'flags_mismatch', () => ack(U.creator, d1, 0, rev1[0].hash, []));
+await refused('acknowledging extra flags is refused', 'flags_mismatch', () => ack(U.creator, d1, 0, rev1[0].hash, ['price:0', 'absolute:0']));
+await expectError("the executive cannot review the creator's draft", () => ack(U.exec, d1, 0, rev1[0].hash, ['price:0']));
+await expectError('a designer cannot review drafts', () => ack(U.designer, d1, 0, rev1[0].hash, ['price:0']));
+await expectError('an outsider cannot review drafts', () => ack(U.outsider, d1, 0, rev1[0].hash, ['price:0']));
+await refused('a variation that does not exist is refused', 'variation_not_found', () => ack(U.creator, d1, 7, rev1[0].hash, []));
+await expectOk('the creator acknowledges exactly the current flags', () => ack(U.creator, d1, 0, rev1[0].hash, ['price:0']));
+check('acknowledgements cannot be written directly (insert refused)', await as(U.creator,
+  `insert into ai_flag_acknowledgements (generation_id, workspace_id, variation_index, content_hash, acknowledged_by) values ($1, $2, 1, $3, $4)`,
+  [d1, ws, rev1[1].hash, U.creator]).then(() => false, () => true));
+check('acknowledgements cannot be changed directly (0 rows)', (await as(U.creator, `update ai_flag_acknowledgements set content_hash=$2 where generation_id=$1`, [d1, fakeHash])).affectedRows === 0);
+check('the creator sees their acknowledgement; the designer does not', (await as(U.creator, 'select 1 from ai_flag_acknowledgements where generation_id=$1', [d1])).rows.length === 1
+  && (await as(U.designer, 'select 1 from ai_flag_acknowledgements where generation_id=$1', [d1])).rows.length === 0);
+check('review records cannot be written directly (0 rows)', (await as(U.creator, `update ai_generations set review_state='[]' where id=$1`, [d1])).affectedRows === 0);
+
+// Regenerating: the parent keeps its acknowledgements.
+const child = await newDraft(U.creator, draftReview('child'), ws, d1);
+check('regenerating links the child to its parent', (await one('select parent_id from ai_generations where id=$1', [child])).parent_id === d1);
+check("regenerating leaves the parent's acknowledgements untouched", (await one('select count(*)::int n from ai_flag_acknowledgements where generation_id=$1', [d1])).n === 1);
+check('the child starts with no acknowledgements', (await one('select count(*)::int n from ai_flag_acknowledgements where generation_id=$1', [child])).n === 0);
+await expectError("the executive cannot regenerate the creator's draft", () => newDraft(U.exec, draftReview(), ws, d1));
+await expectError('a parent from another workspace is refused', () => asService(`select public.ai_reserve($1, $2, 'youtube_description', 'm', 'en', '', 10, 5000, null, $3)`, [otherWs, U.outsider, d1]));
+
+// Editing: only the creator; resets this generation's acknowledgements only.
+await expectOk('the creator acknowledges the child too', () => ack(U.creator, child, 0, draftReview('child')[0].hash, ['price:0']));
+const rev2 = draftReview('edited');
+const saveEdit = (gen, actor, review) => asService(`select public.ai_save_edit($1, $2, $3, '{"variations":[]}', $4, '[]')`, [gen, ws, actor, JSON.stringify(review)]);
+await expectError('forged actor: a manager cannot save edits to the creator draft', () => saveEdit(d1, U.manager, rev2));
+await expectError('forged actor: an outsider cannot save edits', () => saveEdit(d1, U.outsider, rev2));
+await expectError('an edit with a malformed review is refused', () => saveEdit(d1, U.creator, [{ hash: 'x', payload: {} }]));
+await expectOk('the creator saves an edit (through the server)', () => saveEdit(d1, U.creator, rev2));
+check('editing resets that generation’s acknowledgements', (await one('select count(*)::int n from ai_flag_acknowledgements where generation_id=$1', [d1])).n === 0);
+check("editing the parent leaves the child's acknowledgements alone", (await one('select count(*)::int n from ai_flag_acknowledgements where generation_id=$1', [child])).n === 1);
+check('edits are recorded with who and when', (await one('select edited_by, edited_at is not null e from ai_generations where id=$1', [d1])).edited_by === U.creator);
+await refused('applying the text reviewed before the edit is refused', 'stale_content', () => apply(U.creator, d1, 0, rev1[0].hash));
+await refused('an acknowledgement of the old text does not carry over', 'acknowledgement_required', () => apply(U.creator, d1, 0, rev2[0].hash));
+await refused('a blocked variation cannot be applied', 'apply_blocked', () => apply(U.creator, d1, 2, rev2[2].hash));
+
+console.log('\n-- Phase 5 M2: applying drafts --');
+const notesBefore = (await one('select count(*)::int n from notifications')).n;
+await expectOk('the creator re-acknowledges the edited text', () => ack(U.creator, d1, 0, rev2[0].hash, ['price:0']));
+await expectError('the executive cannot apply the creator draft', () => apply(U.exec, d1, 0, rev2[0].hash));
+await expectError('an outsider cannot apply it', () => apply(U.outsider, d1, 0, rev2[0].hash));
+await expectError('a campaign from another workspace is refused', async () => {
+  const otherCamp = (await as(U.outsider, `insert into campaigns (workspace_id, name) values ($1, 'x') returning id`, [otherWs])).rows[0].id;
+  await apply(U.creator, d1, 0, rev2[0].hash, 'new_content', null, 'x', otherCamp);
+});
+const refs = (await apply(U.creator, d1, 0, rev2[0].hash, 'new_content', null, 'Rain test short', camp)).rows[0].r;
+const made = await one('select * from content_items where id=$1', [refs.contentId]);
+check('applying creates a Draft owned by the person applying, with no reviewer, dates or URL', made.status === 'draft' && made.owner_id === U.creator
+  && made.reviewer_id === null && made.publish_at === null && made.due_at === null && made.published_url === null && made.campaign_id === camp);
+check('the content and its version carry the AI marker', made.ai_generation_id === d1
+  && (await one('select ai_generation_id g from content_variants where id=$1', [refs.variantId])).g === d1);
+const madeVariant = await one('select caption, hashtags, tags from content_variants where id=$1', [refs.variantId]);
+check('the version holds exactly the stored, reviewed text (with Malayalam hashtags and YouTube tags)', madeVariant.caption === rev2[0].payload.caption
+  && madeVariant.hashtags[0] === 'കേരളം' && madeVariant.tags[0] === 'steel windows');
+check('applying sends no notifications', (await one('select count(*)::int n from notifications')).n === notesBefore);
+const applied = await one('select status, applied_by, applied_hash, applied_variation from ai_generations where id=$1', [d1]);
+check('the generation records who applied which version', applied.status === 'applied' && applied.applied_by === U.creator && applied.applied_hash === rev2[0].hash && applied.applied_variation === 0);
+await refused('a generation cannot be applied twice', 'already_applied', () => apply(U.creator, d1, 1, rev2[1].hash));
+await expectError('an applied draft cannot be edited', () => saveEdit(d1, U.creator, rev1));
+await expectError('the AI marker cannot be removed', () => as(U.manager, `update content_items set ai_generation_id = null where id=$1`, [refs.contentId]));
+await expectError('the AI marker cannot be set by hand', () => as(U.creator, `insert into content_items (workspace_id, title, ai_generation_id) values ($1, 'x', $2)`, [ws, child]));
+await expectOk('the owner can still edit the AI-drafted text', () => as(U.creator, `update content_variants set caption='Edited by a person' where id=$1`, [refs.variantId]));
+check('the marker survives the edit', (await one('select ai_generation_id g from content_variants where id=$1', [refs.variantId])).g === d1);
+await expectError('the unique index stops a second row for the same generation', async () => {
+  await db.exec('begin');
+  try {
+    await db.query(`select set_config('mos.ai_apply', $1, true)`, [d1]);
+    await db.query(`insert into content_items (workspace_id, title, ai_generation_id) values ($1, 'dup', $2)`, [ws, d1]);
+  } finally { await db.exec('rollback'); }
+});
+
+// Existing content: Draft only, same workspace, replace needs confirmation.
+const d2 = await newDraft(U.creator, draftReview('d2'));
+const rev3 = draftReview('d2');
+const draftItem = (await as(U.creator, `insert into content_items (workspace_id, title) values ($1, 'Draft for AI') returning id`, [ws])).rows[0].id;
+await as(U.creator, `insert into content_variants (content_id, platform, format, caption) values ($1, 'youtube', 'short', 'Old text')`, [draftItem]);
+const otherItem = (await as(U.outsider, `insert into content_items (workspace_id, title) values ($1, 'Other') returning id`, [otherWs])).rows[0].id;
+await refused('content that is not a Draft is refused (c1 was submitted/approved)', 'content_not_draft', () => apply(U.creator, d2, 1, rev3[1].hash, 'existing_content', c1.id));
+await expectError('content from another workspace is not found', () => apply(U.creator, d2, 1, rev3[1].hash, 'existing_content', otherItem));
+await refused('an existing platform version needs confirmation to replace', 'variant_exists', () => apply(U.creator, d2, 1, rev3[1].hash, 'existing_content', draftItem));
+const replaced = (await apply(U.creator, d2, 1, rev3[1].hash, 'existing_content', draftItem, null, null, true)).rows[0].r;
+const after = await one('select caption, ai_generation_id g from content_variants where id=$1', [replaced.variantId]);
+check('replacing writes the reviewed text and marks the version', after.caption === rev3[1].payload.caption && after.g === d2);
+check('adding to existing content leaves its status as Draft', (await one('select status, ai_generation_id g from content_items where id=$1', [draftItem])).status === 'draft');
+
+// Managers can apply someone else's draft (with their own acknowledgement); executives can't create content.
+const d3 = await newDraft(U.creator, draftReview('d3'));
+const rev4 = draftReview('d3');
+await refused("the creator's acknowledgement does not count for the manager", 'acknowledgement_required', async () => {
+  await ack(U.creator, d3, 0, rev4[0].hash, ['price:0']);
+  await apply(U.manager, d3, 0, rev4[0].hash);
+});
+await expectOk('a manager reviews and applies a team member’s draft', async () => {
+  await ack(U.manager, d3, 0, rev4[0].hash, ['price:0']);
+  await apply(U.manager, d3, 0, rev4[0].hash);
+});
+const d4 = await newDraft(U.exec, draftReview('d4'));
+await expectError('the executive cannot create content from their own draft', () => apply(U.exec, d4, 1, draftReview('d4')[1].hash));
+
+// A failure part-way through rolls everything back.
+const badReview = [reviewItem(0, variantPayload({ platform: 'instagram', format: 'post', tags: ['not allowed'] }))];
+const d5 = await newDraft(U.creator, badReview);
+await expectError('a database rule failing mid-apply raises an error', () => apply(U.creator, d5, 0, badReview[0].hash));
+check('...and nothing is left behind: no content, generation still a draft',
+  (await one('select count(*)::int n from content_items where ai_generation_id=$1', [d5])).n === 0
+  && (await one('select status from ai_generations where id=$1', [d5])).status === 'draft');
+await expectError('tags are refused on non-YouTube versions', () => as(U.creator, `insert into content_variants (content_id, platform, format, tags) values ($1, 'instagram', 'post', '{x}')`, [draftItem]));
+await expectOk('Malayalam hashtags save on a platform version', () => as(U.creator, `insert into content_variants (content_id, platform, format, hashtags) values ($1, 'instagram', 'post', '{കേരളം,സ്റ്റീൽ_ജനാല}')`, [draftItem]));
+check('applying, editing and acknowledging are audited', (await one(`select count(*)::int n from audit_logs where action in ('ai_generation.applied','ai_generation.edited','ai_generation.flags_acknowledged')`)).n >= 6);
+
+
+console.log('\n-- Reopen for changes: Approved -> Needs Revision --');
+const ro = (await as(U.creator, `insert into content_items (workspace_id, title, reviewer_id) values ($1, 'Reopen test', $2) returning id`, [ws, U.exec])).rows[0].id;
+await as(U.creator, `insert into content_variants (content_id, platform, format, title, caption) values ($1, 'youtube', 'short', 'Rain test', 'x')`, [ro]);
+await as(U.creator, `update content_items set status='submitted' where id=$1`, [ro]);
+await expectOk('the reviewer approves', () => as(U.exec, `update content_items set status='approved' where id=$1`, [ro]));
+const roTasks = (await one('select count(*)::int n from tasks')).n;
+const roAudit = (await one(`select count(*)::int n from audit_logs where entity='content' and entity_id=$1`, [ro])).n;
+for (const [who, id] of [['manager', U.manager], ['admin', U.admin], ['owner', U.creator]]) {
+  await expectError(`approved content can't go straight to In Production (${who})`, () => as(id, `update content_items set status='in_production' where id=$1`, [ro]));
+}
+await expectError('the owner cannot reopen approved content', () => as(U.creator, `select * from change_content_status($1, 'needs_revision', 'x')`, [ro]));
+await expectError('the reviewer (not a manager) cannot reopen it', () => as(U.exec, `select * from change_content_status($1, 'needs_revision', 'x')`, [ro]));
+await expectError('reopening needs a note', () => as(U.manager, `update content_items set status='needs_revision' where id=$1`, [ro]));
+await expectOk('a manager reopens it with a note', () => as(U.manager, `select * from change_content_status($1, 'needs_revision', 'New photo please')`, [ro]));
+const reopened = await one('select status, revision_count from content_items where id=$1', [ro]);
+check('it lands on Needs Revision with the revision counted', reopened.status === 'needs_revision' && reopened.revision_count === 1);
+check('the owner is notified with the note', (await as(U.creator, `select 1 from notifications where kind='content_revision_requested' and content_id=$1 and message like '%New photo please%'`, [ro])).rows.length === 1);
+check('history shows approved -> needs_revision only', (await one(`select string_agg(to_status::text, ',' order by created_at) s from content_activity where content_id=$1 and event='status_changed'`, [ro])).s === 'submitted,approved,needs_revision');
+check('no production tasks are created', (await one('select count(*)::int n from tasks')).n === roTasks);
+check('the reopen is audited once', (await one(`select count(*)::int n from audit_logs where entity='content' and entity_id=$1`, [ro])).n === roAudit + 1);
+
+const revNotes = async (id) => (await one(`select count(*)::int n from notifications where kind='content_revision_requested' and content_id=$1`, [id])).n;
+check('only the owner got a revision notification (none for anyone else)', (await one(`select count(*)::int n from notifications where kind='content_revision_requested' and content_id=$1 and user_id <> $2`, [ro, U.creator])).n === 0 && (await revNotes(ro)) === 1);
+await as(U.creator, `update content_items set status='submitted' where id=$1`, [ro]);
+await as(U.exec, `update content_items set status='approved' where id=$1`, [ro]);
+await expectOk('a manager reopens it a second time', () => as(U.manager, `select * from change_content_status($1, 'needs_revision', 'Second round')`, [ro]));
+check('each reopen gives the owner one separate notification (2 in total)', (await revNotes(ro)) === 2
+  && (await as(U.creator, `select 1 from notifications where content_id=$1 and message like '%Second round%'`, [ro])).rows.length === 1);
+check('revision count follows each reopen (2)', (await one('select revision_count from content_items where id=$1', [ro])).revision_count === 2);
+check('still no production tasks', (await one('select count(*)::int n from tasks')).n === roTasks);
+await expectOk('the owner can then resume production as before', () => as(U.creator, `update content_items set status='in_production' where id=$1`, [ro]));
+const selfOwned = (await as(U.manager, `insert into content_items (workspace_id, title) values ($1, 'Manager-owned') returning id`, [ws])).rows[0].id;
+await as(U.manager, `insert into content_variants (content_id, platform, format, caption) values ($1, 'facebook', 'post', 'x')`, [selfOwned]);
+await as(U.manager, `update content_items set status='submitted' where id=$1`, [selfOwned]);
+await as(U.manager, `update content_items set status='approved' where id=$1`, [selfOwned]);
+await expectOk('a manager reopens their own approved content', () => as(U.manager, `select * from change_content_status($1, 'needs_revision', 'Note to self')`, [selfOwned]));
+check('nobody is notified about their own reopen', (await revNotes(selfOwned)) === 0);
+check('the note is still in the history and counted', (await one(`select comment from content_activity where content_id=$1 and to_status='needs_revision'`, [selfOwned])).comment === 'Note to self'
+  && (await one('select revision_count from content_items where id=$1', [selfOwned])).revision_count === 1);
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

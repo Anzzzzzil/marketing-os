@@ -2,7 +2,7 @@
 
 Social media command center for Instagram, Facebook Pages and YouTube: content planning, team tasks, targets, a unified comment inbox and a Claude marketing assistant.
 
-**Status: Phases 1-4 complete; Phase 5 (Claude assistant) in progress - milestone M1 (AI foundation) built.** See `CLAUDE.md` for the development summary. Social and analytics numbers are clearly labelled sample data until Supabase and the social platforms are connected.
+**Status: Phases 1-4 complete; Phase 5 (Claude assistant) in progress - milestones M1 (AI foundation) and M2 (AI content drafting) built.** See `CLAUDE.md` for the development summary. Social and analytics numbers are clearly labelled sample data until Supabase and the social platforms are connected.
 
 ## Phase 5 - Claude assistant (in progress)
 M1 (AI foundation) adds:
@@ -12,6 +12,15 @@ M1 (AI foundation) adds:
 - **Safety**: the key stays on the server (`npm run build` scans the browser bundle and fails on leaks); untrusted text is passed as data, never instructions; Claude has no tools; every AI result is a draft.
 - **Limits**: the rate limiter is in-memory (single API server). Automated checks help reviewers but cannot catch every invented fact.
 - **Migrations**: Phase 3/4 files were renamed from future dates to `20261207000003` / `20261207000004` (contents unchanged); Phase 5 is `20261207000005`.
+
+M2 (AI content drafting) adds **AI Studio** (`/ai`):
+- **Ideas, captions (hook, body, CTA, hashtags), Reel concepts and timed scripts, YouTube titles/descriptions/tags, and adapting text** for another platform. Tones and styles, 1-5 variations (3-10 ideas), English or Malayalam per request.
+- **Review before use**: every variation shows platform checks and **claim flags** (prices, offers, warranties, delivery promises, absolute claims, testimonials, prohibited claims, unverified figures; English and Malayalam). Flags must be ticked and confirmed for the exact text; editing resets confirmations. A draft with no flags is never called safe.
+- **Edit, regenerate (with feedback or in the other language) and history.** Regenerating creates a new linked draft and leaves the original untouched.
+- **Use in Content Studio** creates a **Draft** (new content, or a Draft you can edit) from the server's stored, checked text in one transaction, once per draft. It never publishes, schedules, assigns or notifies. Content and versions from AI carry a permanent **AI-drafted** marker.
+- Social Media Executives can draft and copy but not create content. Designers, editors and viewers don't see AI Studio.
+- **YouTube tags** are now saved on YouTube platform versions (500 characters in total), separate from hashtags. Malayalam hashtags (e.g. `#കേരളം`) now count and save correctly.
+- Migration `20261207000006_ai_drafting.sql`: all its SECURITY DEFINER functions use an empty `search_path` with explicit EXECUTE grants (service role, or signed-in users, never `anon`/`PUBLIC`).
 
 ## What's in Phase 2 - Team operations
 

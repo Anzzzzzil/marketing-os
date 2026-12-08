@@ -63,6 +63,15 @@ const PLATFORM_STYLE: Record<ContentPlatform, string> = {
 
 const PLATFORM_SHORT: Record<ContentPlatform, string> = { instagram: 'IG', facebook: 'FB', youtube: 'YT' };
 
+/** Permanent marker for content whose text started as an AI draft. */
+export function AiDraftedChip() {
+  return (
+    <span title="Started as an AI draft and reviewed by a person before it was added" className="inline-flex">
+      <Badge tone="info">AI-drafted</Badge>
+    </span>
+  );
+}
+
 export function PlatformChip({ platform, format, compact }: { platform: ContentPlatform; format?: string; compact?: boolean }) {
   const label = compact ? PLATFORM_SHORT[platform] : CONTENT_PLATFORM_LABELS[platform];
   return (

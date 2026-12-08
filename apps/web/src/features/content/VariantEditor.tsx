@@ -5,9 +5,12 @@ import {
   CONTENT_FORMAT_LABELS,
   CONTENT_PLATFORMS,
   CONTENT_PLATFORM_LABELS,
+  HASHTAG_WORD,
   LIMITS,
   VariantSchema,
   countHashtags,
+  isFormatFor,
+  youtubeTagsLength,
   toRuleMedia,
   validateVariant,
   type ContentFormat,
@@ -15,7 +18,7 @@ import {
   type ContentVariant,
   type MediaWithPreview,
 } from '@mos/shared';
-import { Button, Field, inputClass } from '../../components/ui';
+import { Badge, Button, Field, inputClass } from '../../components/ui';
 import { errorMessage } from '../../lib/api';
 import { useMedia } from '../../lib/content-queries';
 import { IssueList, PlatformPreview, RulesNote } from './PlatformPreview';
@@ -46,8 +49,16 @@ export function VariantEditor({
   onSave,
   onDelete,
   onCancel,
+  initialPlatform,
+  initialFormat,
+  note,
 }: {
   variant?: ContentVariant;
+  /** Starting platform/format for a new version (e.g. an AI idea's suggestion), if still free. */
+  initialPlatform?: ContentPlatform;
+  initialFormat?: ContentFormat;
+  /** Short note shown above a new version (e.g. where its starting platform came from). */
+  note?: string;
   /** Media this version may show (from the content detail and the library). */
   library: MediaWithPreview[];
   /** platform:format pairs already used by other versions. */
@@ -58,13 +69,20 @@ export function VariantEditor({
   onDelete?: () => Promise<unknown>;
   onCancel?: () => void;
 }) {
-  const firstFree = firstFreePair(taken);
+  const suggested =
+    initialPlatform && initialFormat && isFormatFor(initialPlatform, initialFormat) && !taken.includes(`${initialPlatform}:${initialFormat}`)
+      ? { p: initialPlatform, f: initialFormat }
+      : null;
+  const firstFree = suggested ?? firstFreePair(taken);
 
   const [platform, setPlatform] = useState<ContentPlatform>(variant?.platform ?? firstFree.p);
   const [format, setFormat] = useState<ContentFormat>(variant?.format ?? firstFree.f);
   const [title, setTitle] = useState(variant?.title ?? '');
   const [caption, setCaption] = useState(variant?.caption ?? '');
   const [hashtags, setHashtags] = useState<string[]>(variant?.hashtags ?? []);
+  // YouTube tags, edited as one comma-separated line.
+  const [tagLine, setTagLine] = useState((variant?.tags ?? []).join(', '));
+  const tags = platform === 'youtube' ? [...new Set(tagLine.split(',').map((t) => t.trim()).filter(Boolean))] : [];
   const [tagDraft, setTagDraft] = useState('');
   const [mediaIds, setMediaIds] = useState<string[]>(variant?.mediaIds ?? []);
   const [picking, setPicking] = useState(false);
@@ -74,7 +92,7 @@ export function VariantEditor({
 
   const byId = new Map([...library, ...extraMedia].map((m) => [m.id, m]));
   const chosen = mediaIds.flatMap((id) => (byId.get(id) ? [byId.get(id)!] : []));
-  const issues = validateVariant({ platform, format, title, caption, hashtags }, chosen.map(toRuleMedia));
+  const issues = validateVariant({ platform, format, title, caption, hashtags, tags }, chosen.map(toRuleMedia));
   const dirty =
     !variant ||
     variant.platform !== platform ||
@@ -82,6 +100,7 @@ export function VariantEditor({
     variant.title !== title ||
     variant.caption !== caption ||
     JSON.stringify(variant.hashtags) !== JSON.stringify(hashtags) ||
+    JSON.stringify(variant.tags) !== JSON.stringify(tags) ||
     JSON.stringify(variant.mediaIds) !== JSON.stringify(mediaIds);
   const captionLength = [...caption].length;
   const tagCount = countHashtags(caption, hashtags);
@@ -97,7 +116,7 @@ export function VariantEditor({
   function addTag() {
     const clean = tagDraft.trim().replace(/^#/, '');
     if (!clean) return;
-    if (!/^[\p{L}\p{N}_]{1,100}$/u.test(clean)) {
+    if (!HASHTAG_WORD.test(clean)) {
       setError('Hashtags use letters, numbers and _ only (no spaces).');
       return;
     }
@@ -113,7 +132,7 @@ export function VariantEditor({
   };
 
   async function save() {
-    const parsed = VariantSchema.safeParse({ platform, format, title, caption, hashtags, mediaIds });
+    const parsed = VariantSchema.safeParse({ platform, format, title, caption, hashtags, tags, mediaIds });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? 'Check the fields.');
       return;
@@ -134,6 +153,16 @@ export function VariantEditor({
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div className="min-w-0 space-y-4">
+        {!variant && suggested && note && (
+          <p className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <Badge tone="info">AI idea</Badge> {note}
+          </p>
+        )}
+        {variant?.aiGenerationId && (
+          <p className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <Badge tone="info">AI-drafted</Badge> This version's text started as an AI draft and was reviewed before it was added.
+          </p>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Platform" htmlFor="ve-platform">
             <select id="ve-platform" className={inputClass} value={platform} disabled={!editable} onChange={(e) => changePlatform(e.target.value as ContentPlatform)}>
@@ -200,6 +229,16 @@ export function VariantEditor({
             )}
           </div>
         </div>
+
+        {platform === 'youtube' && (
+          <Field
+            label="Tags"
+            htmlFor="ve-yt-tags"
+            hint={`Separate with commas. ${youtubeTagsLength(tags)} / ${LIMITS.youtubeTags} characters. Tags are search phrases, separate from hashtags.`}
+          >
+            <input id="ve-yt-tags" className={inputClass} value={tagLine} disabled={!editable} onChange={(e) => setTagLine(e.target.value)} />
+          </Field>
+        )}
 
         <div>
           <div className="mb-1 flex items-center justify-between">

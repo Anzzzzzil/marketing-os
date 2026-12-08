@@ -237,9 +237,102 @@ describe('content workflow', () => {
     expect((await call('u-exec', 'PATCH', `${ws}/content/c1/status`, { status: 'published', publishedUrl: 'javascript:alert(1)' })).status).toBe(400);
   });
 
-  it('lets only managers reopen approved content', async () => {
-    expect((await call('u-creator', 'PATCH', `${ws}/content/c2/status`, { status: 'in_production' })).status).toBe(403);
-    expect((await call('u-manager', 'PATCH', `${ws}/content/c2/status`, { status: 'in_production' })).status).toBe(200);
+  it('reopens approved content for revision: managers only, with a note, owner notified, no tasks', async () => {
+    const tasksBefore = (await call('u-manager', 'GET', `${ws}/tasks`)).body.tasks.length;
+    const ownerNotes = async () => (await call('u-creator', 'GET', `${ws}/notifications`)).body.notifications;
+    const notesBefore = (await ownerNotes()).length;
+    const auditBefore = store.auditLog.length;
+
+    // Never straight to production, for anyone.
+    for (const user of ['u-admin', 'u-manager', 'u-creator']) {
+      expect((await call(user, 'PATCH', `${ws}/content/c2/status`, { status: 'in_production' })).status).toBe(403);
+    }
+    // Managers only; a note is required.
+    expect((await call('u-creator', 'PATCH', `${ws}/content/c2/status`, { status: 'needs_revision', note: 'x' })).status).toBe(403);
+    expect((await call('u-exec', 'PATCH', `${ws}/content/c2/status`, { status: 'needs_revision', note: 'x' })).status).toBe(403);
+    expect((await call('u-manager', 'PATCH', `${ws}/content/c2/status`, { status: 'needs_revision' })).status).toBe(400);
+    expect((await call('u-manager', 'GET', `${ws}/content/c2`)).body.content.status).toBe('approved');
+
+    const res = await call('u-manager', 'PATCH', `${ws}/content/c2/status`, { status: 'needs_revision', note: 'Use the new monsoon photo' });
+    expect(res.status).toBe(200);
+    expect(res.body.content).toMatchObject({ status: 'needs_revision', revisionCount: 1 });
+
+    const detail = (await call('u-manager', 'GET', `${ws}/content/c2`)).body;
+    expect(detail.activity.at(-1)).toMatchObject({ event: 'status_changed', fromStatus: 'approved', toStatus: 'needs_revision', comment: 'Use the new monsoon photo' });
+    expect(detail.activity.some((a: { toStatus: string | null }) => a.toStatus === 'in_production')).toBe(false);
+    expect((await call('u-manager', 'GET', `${ws}/tasks`)).body.tasks.length).toBe(tasksBefore);
+    const notes = await ownerNotes();
+    expect(notes.length).toBe(notesBefore + 1);
+    expect(notes[0]).toMatchObject({ kind: 'content_revision_requested', contentId: 'c2' });
+    expect(notes[0].message).toContain('Use the new monsoon photo');
+    expect(store.auditLog.slice(auditBefore)).toEqual([
+      expect.objectContaining({ action: 'content.status_changed', entityId: 'c2', detail: { from: 'approved', to: 'needs_revision' } }),
+    ]);
+  });
+
+  it('notifies a different owner exactly once per reopen; nobody else; never the person acting', async () => {
+    const all = ['u-admin', 'u-manager', 'u-creator', 'u-designer', 'u-editor', 'u-exec', 'u-viewer'];
+    const revisionNotes = async () => {
+      const out: Record<string, Array<{ message: string; actorId: string }>> = {};
+      for (const u of all) {
+        out[u] = (await call(u, 'GET', `${ws}/notifications`)).body.notifications.filter(
+          (n: { kind: string; contentId: string }) => n.kind === 'content_revision_requested' && n.contentId === 'c2',
+        );
+      }
+      return out;
+    };
+    const tasksBefore = (await call('u-manager', 'GET', `${ws}/tasks`)).body.tasks.length;
+    const reopen = (note: string) => call('u-manager', 'PATCH', `${ws}/content/c2/status`, { status: 'needs_revision', note });
+    const move = (user: string, status: string) => call(user, 'PATCH', `${ws}/content/c2/status`, { status });
+
+    expect((await reopen('First: new photo')).status).toBe(200);
+    let notes = await revisionNotes();
+    expect(notes['u-creator']).toHaveLength(1);
+    expect(notes['u-creator']![0]!.message).toContain('"Monsoon-proof windows"');
+    expect(notes['u-creator']![0]!.message).toContain('First: new photo');
+    expect(notes['u-creator']![0]!.actorId).toBe('u-manager');
+    for (const u of all.filter((x) => x !== 'u-creator')) expect(notes[u]).toEqual([]);
+
+    // Round trip back to Approved, then reopen again: a second, separate notification.
+    expect((await move('u-creator', 'submitted')).status).toBe(200);
+    expect((await move('u-manager', 'approved')).status).toBe(200);
+    expect((await reopen('Second: shorter caption')).status).toBe(200);
+    notes = await revisionNotes();
+    expect(notes['u-creator']).toHaveLength(2);
+    expect(notes['u-creator']![0]!.message).toContain('Second: shorter caption');
+    expect(notes['u-creator']![1]!.message).toContain('First: new photo');
+    for (const u of all.filter((x) => x !== 'u-creator')) expect(notes[u]).toEqual([]);
+
+    const detail = (await call('u-manager', 'GET', `${ws}/content/c2`)).body;
+    expect(detail.content).toMatchObject({ status: 'needs_revision', revisionCount: 2 });
+    expect(detail.activity.filter((a: { toStatus: string | null }) => a.toStatus === 'needs_revision').map((a: { comment: string }) => a.comment))
+      .toEqual(['First: new photo', 'Second: shorter caption']);
+    expect(store.auditLog.filter((a) => a.entityId === 'c2' && (a.detail as { to?: string })?.to === 'needs_revision')).toHaveLength(2);
+    expect((await call('u-manager', 'GET', `${ws}/tasks`)).body.tasks.length).toBe(tasksBefore);
+  });
+
+  it("doesn't notify the owner about their own reopen, but keeps the note, count and audit", async () => {
+    const own = (await call('u-manager', 'POST', `${ws}/content`, { title: 'Manager-owned short' })).body.content;
+    await call('u-manager', 'POST', `${ws}/content/${own.id}/variants`, { platform: 'youtube', format: 'short', title: 'Rain test', caption: 'x' });
+    for (const status of ['submitted', 'approved']) expect((await call('u-manager', 'PATCH', `${ws}/content/${own.id}/status`, { status })).status).toBe(200);
+    const countFor = async (u: string) => (await call(u, 'GET', `${ws}/notifications`)).body.notifications.filter((n: { contentId: string; kind: string }) => n.contentId === own.id && n.kind === 'content_revision_requested').length;
+    const auditBefore = store.auditLog.length;
+    expect((await call('u-manager', 'PATCH', `${ws}/content/${own.id}/status`, { status: 'needs_revision', note: 'Note to self' })).status).toBe(200);
+    for (const u of ['u-admin', 'u-manager', 'u-creator', 'u-exec']) expect(await countFor(u)).toBe(0);
+    const detail = (await call('u-manager', 'GET', `${ws}/content/${own.id}`)).body;
+    expect(detail.content).toMatchObject({ status: 'needs_revision', revisionCount: 1, ownerId: 'u-manager' });
+    expect(detail.activity.at(-1)).toMatchObject({ fromStatus: 'approved', toStatus: 'needs_revision', comment: 'Note to self' });
+    expect(store.auditLog.slice(auditBefore)).toEqual([expect.objectContaining({ action: 'content.status_changed', detail: { from: 'approved', to: 'needs_revision' } })]);
+  });
+
+  it('keeps AI drafts out of reopened content (Draft-only rule)', async () => {
+    await call('u-manager', 'PATCH', `${ws}/content/c2/status`, { status: 'needs_revision', note: 'Rework the caption' });
+    const g = (await call('u-creator', 'POST', `${ws}/ai/drafts`, { feature: 'caption', language: 'en', topic: 'Monsoon', variations: 1 })).body.generation;
+    const res = await call('u-creator', 'POST', `${ws}/ai/generations/${g.id}/apply`, {
+      variationIndex: 0, contentHash: g.review[0].hash, target: 'existing_content', contentId: 'c2',
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('content_not_draft');
   });
 });
 

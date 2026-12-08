@@ -10,18 +10,26 @@ import {
   DEMO_WORKSPACES,
   budgetMonth,
   can,
+  canEditContent,
   demoUser,
+  type AiAcknowledgement,
   type AiGeneration,
   type BrandProfile,
+  type VariationReview,
 } from '@mos/shared';
 import type { Actor, AuditEntry, DataStore } from './types.ts';
-import { AiBudgetError } from './types.ts';
+import { AiBudgetError, AiDraftError } from './types.ts';
+import type { DemoContentInternals } from './demo-content.ts';
 
 type AiStore = Pick<
   DataStore,
   | 'getBrandProfile' | 'saveBrandProfile' | 'aiBudget' | 'updateAiSettings' | 'listGenerations' | 'getGeneration'
-  | 'rejectGeneration' | 'aiUsage' | 'aiReserve' | 'aiSettle'
+  | 'rejectGeneration' | 'aiUsage' | 'aiReserve' | 'aiSettle' | 'aiSaveEdit' | 'aiAcknowledge' | 'aiApply'
 >;
+
+const fail = (statusCode: 403 | 404, message: string) => Object.assign(new Error(message), { statusCode });
+const flagIdsOf = (r: VariationReview) => r.flags.map((f) => f.id).sort();
+const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 const AI_ROLES = new Set(['super_admin', 'marketing_manager', 'content_creator', 'social_media_executive']);
 const STALE_MS = 10 * 60_000;
@@ -35,9 +43,24 @@ export function chargedTokens(g: Pick<AiGeneration, 'status' | 'usageUncertain' 
   return g.usageUncertain ? Math.max(g.reservedTokens, g.inputTokens + g.outputTokens) : g.inputTokens + g.outputTokens;
 }
 
-export function createDemoAi(ctx: { audit: (e: AuditEntry) => void; now?: () => number }): AiStore & { generations: AiGeneration[] } {
+export function createDemoAi(ctx: {
+  audit: (e: AuditEntry) => void;
+  content: DemoContentInternals;
+  now?: () => number;
+}): AiStore & { generations: AiGeneration[] } {
   const now = ctx.now ?? Date.now;
   const generations: AiGeneration[] = [];
+  const acks: Array<AiAcknowledgement & { generationId: string; workspaceId: string }> = [];
+  const isManager = (ws: string, user: string) => {
+    const r = roleIn(ws, user);
+    return r === 'super_admin' || r === 'marketing_manager';
+  };
+  const canUse = (ws: string, user: string) => AI_ROLES.has(roleIn(ws, user) ?? '');
+  const iso = () => new Date(now()).toISOString();
+  const ackView = (g: AiGeneration, actor: Actor): AiAcknowledgement[] =>
+    acks
+      .filter((a) => a.generationId === g.id && (a.acknowledgedBy === actor.userId || can(actor.role, 'ai:manage')))
+      .map(({ generationId: _g, workspaceId: _w, ...a }) => structuredClone(a));
   const budgets = new Map<string, number>();
   const brands = new Map<string, BrandProfile>([
     [
@@ -110,7 +133,7 @@ export function createDemoAi(ctx: { audit: (e: AuditEntry) => void; now?: () => 
 
     async getGeneration(ws, id, actor) {
       const g = generations.find((x) => x.id === id && x.workspaceId === ws);
-      return g && visible(g, actor) ? structuredClone(g) : null;
+      return g && visible(g, actor) ? { ...structuredClone(g), acknowledgements: ackView(g, actor) } : null;
     },
 
     async rejectGeneration(gen, note, actor) {
@@ -147,6 +170,15 @@ export function createDemoAi(ctx: { audit: (e: AuditEntry) => void; now?: () => 
       const role = roleIn(req.workspaceId, req.actorId);
       if (!role || !AI_ROLES.has(role) || !demoUser(req.actorId)) throw Object.assign(new Error('This person cannot use AI in this workspace'), { statusCode: 403 });
       if (!(req.tokens > 0)) throw new Error('Invalid reservation');
+      if (req.parentId) {
+        const parent = generations.find((x) => x.id === req.parentId);
+        if (!parent || parent.workspaceId !== req.workspaceId) throw fail(404, 'Generation not found');
+        if (parent.createdBy !== req.actorId && !isManager(req.workspaceId, req.actorId)) {
+          throw fail(403, 'Only the person who generated this, or a manager, can regenerate it');
+        }
+        if (parent.feature !== req.feature || parent.status === 'pending') throw new Error('This generation cannot be regenerated');
+        // The parent and its acknowledgements are left exactly as they are.
+      }
       // Everything below is synchronous: no other request can run in between.
       const t = now();
       for (const g of generations) {
@@ -166,7 +198,9 @@ export function createDemoAi(ctx: { audit: (e: AuditEntry) => void; now?: () => 
         language: req.language, inputSummary: req.inputSummary.slice(0, 500), output: null, flags: [],
         reservedTokens: req.tokens, inputTokens: 0, outputTokens: 0, usageUncertain: false, costEstimate: null,
         costCurrency: null, error: null, createdBy: req.actorId, createdAt: new Date(t).toISOString(), settledAt: null,
-        reviewedBy: null, reviewedAt: null, reviewNote: null,
+        reviewedBy: null, reviewedAt: null, reviewNote: null, request: req.request ?? null, parentId: req.parentId ?? null,
+        editedOutput: null, editedBy: null, editedAt: null, review: [], appliedBy: null, appliedAt: null,
+        appliedVariation: null, appliedHash: null, appliedRefs: null, acknowledgements: [],
       };
       generations.push(g);
       return g.id;
@@ -179,6 +213,7 @@ export function createDemoAi(ctx: { audit: (e: AuditEntry) => void; now?: () => 
       Object.assign(g, {
         status: req.status, inputTokens: Math.max(0, req.inputTokens), outputTokens: Math.max(0, req.outputTokens),
         usageUncertain: req.usageUncertain, output: req.status === 'draft' ? req.output : null, flags: req.flags,
+        review: req.status === 'draft' ? structuredClone(req.review ?? []) : [],
         costEstimate: req.cost, costCurrency: req.currency, error: req.error?.slice(0, 500) ?? null,
         settledAt: new Date(now()).toISOString(),
       });
@@ -186,6 +221,96 @@ export function createDemoAi(ctx: { audit: (e: AuditEntry) => void; now?: () => 
         workspaceId: g.workspaceId, actorId: g.createdBy ?? '', action: `ai_generation.${req.status}`, entity: 'ai_generation', entityId: g.id,
         detail: { feature: g.feature, model: g.model, tokens: g.inputTokens + g.outputTokens, uncertain: g.usageUncertain }, at: g.settledAt!,
       });
+    },
+
+    async aiSaveEdit(req) {
+      const g = generations.find((x) => x.id === req.generationId);
+      if (!g || g.workspaceId !== req.workspaceId) throw fail(404, 'Generation not found');
+      if (g.createdBy !== req.actorId || !canUse(req.workspaceId, req.actorId)) throw fail(403, 'Only the person who generated this can edit it');
+      if (g.status !== 'draft') throw new AiDraftError('not_draft', 'Only drafts can be edited.');
+      Object.assign(g, { editedOutput: structuredClone(req.output), editedBy: req.actorId, editedAt: iso(), review: structuredClone(req.review), flags: req.flags });
+      // Editing resets this generation's acknowledgements, and no other's.
+      for (let i = acks.length - 1; i >= 0; i--) if (acks[i]!.generationId === g.id) acks.splice(i, 1);
+      ctx.audit({ workspaceId: g.workspaceId, actorId: req.actorId, action: 'ai_generation.edited', entity: 'ai_generation', entityId: g.id, at: g.editedAt! });
+    },
+
+    async aiAcknowledge(gen, input, actor) {
+      const g = generations.find((x) => x.id === gen.id);
+      if (!g || !roleIn(g.workspaceId, actor.userId)) throw fail(404, 'Generation not found');
+      if (!isManager(g.workspaceId, actor.userId) && !(g.createdBy === actor.userId && canUse(g.workspaceId, actor.userId))) {
+        throw fail(403, 'Only the person who generated this, or a manager, can review it');
+      }
+      if (g.status !== 'draft') throw new AiDraftError('not_draft', 'Only drafts can be reviewed.');
+      const r = g.review[input.variationIndex];
+      if (!r) throw new AiDraftError('variation_not_found', undefined, 404);
+      if (r.hash !== input.contentHash) throw new AiDraftError('stale_content');
+      const given = [...new Set(input.flagIds)].sort();
+      if (!sameIds(given, flagIdsOf(r))) throw new AiDraftError('flags_mismatch');
+      const at = iso();
+      const existing = acks.find((a) => a.generationId === g.id && a.variationIndex === input.variationIndex && a.acknowledgedBy === actor.userId);
+      if (existing) Object.assign(existing, { contentHash: input.contentHash, flagIds: given, acknowledgedAt: at });
+      else acks.push({ generationId: g.id, workspaceId: g.workspaceId, variationIndex: input.variationIndex, contentHash: input.contentHash, flagIds: given, acknowledgedBy: actor.userId, acknowledgedAt: at });
+      ctx.audit({ workspaceId: g.workspaceId, actorId: actor.userId, action: 'ai_generation.flags_acknowledged', entity: 'ai_generation', entityId: g.id, detail: { variation: input.variationIndex, flags: given.length }, at });
+    },
+
+    /**
+     * Mirrors ai_apply_generation. Fully synchronous from here on, so two
+     * concurrent requests can't both pass the "not applied yet" check.
+     */
+    async aiApply(gen, input, actor) {
+      const g = generations.find((x) => x.id === gen.id);
+      const me = actor.userId;
+      if (!g || !roleIn(g.workspaceId, me)) throw fail(404, 'Generation not found');
+      if (!canUse(g.workspaceId, me)) throw fail(403, 'This person cannot use AI in this workspace');
+      if (g.createdBy !== me && !isManager(g.workspaceId, me)) throw fail(404, 'Generation not found');
+      if (g.status === 'applied') throw new AiDraftError('already_applied');
+      if (g.status !== 'draft') throw new AiDraftError('not_draft');
+      const r = g.review[input.variationIndex];
+      if (!r) throw new AiDraftError('variation_not_found', undefined, 404);
+      if (r.hash !== input.contentHash) throw new AiDraftError('stale_content');
+      if (r.blocked) throw new AiDraftError('apply_blocked');
+      const ids = flagIdsOf(r);
+      if (ids.length > 0 && !acks.some((a) => a.generationId === g.id && a.variationIndex === input.variationIndex
+        && a.acknowledgedBy === me && a.contentHash === input.contentHash && sameIds(a.flagIds, ids))) {
+        throw new AiDraftError('acknowledgement_required');
+      }
+      const p = r.payload;
+      const role = roleIn(g.workspaceId, me)!;
+      let contentId: string;
+      let variantId: string | null = null;
+      if (input.target === 'new_content') {
+        if (!can(role, 'content:create')) throw fail(403, 'You cannot create content in this workspace');
+        if (input.campaignId && !ctx.content.campaignIn(g.workspaceId, input.campaignId)) throw fail(404, 'Campaign not found');
+        contentId = ctx.content.insertDraft({
+          workspaceId: g.workspaceId, campaignId: input.campaignId ?? null,
+          title: (input.title?.trim() || p.title.trim() || 'AI draft').slice(0, 200), brief: p.brief.slice(0, 5000), aiGenerationId: g.id,
+        }, me);
+        if (p.kind === 'variant') {
+          variantId = ctx.content.insertVariant(contentId, {
+            platform: p.platform, format: p.format, title: p.title, caption: p.caption, hashtags: [...p.hashtags], tags: [...p.tags], aiGenerationId: g.id,
+          }, me);
+        }
+      } else {
+        if (p.kind !== 'variant') throw new AiDraftError('invalid_target');
+        const c = ctx.content.item(g.workspaceId, input.contentId ?? '');
+        if (!c) throw fail(404, 'Content not found');
+        if (c.status !== 'draft') throw new AiDraftError('content_not_draft');
+        if (!canEditContent(c.status, { role, isOwner: c.ownerId === me, isReviewer: c.reviewerId === me })) throw fail(403, 'You cannot edit this content');
+        const existing = ctx.content.variantOf(c.id, p.platform, p.format);
+        const fields = { title: p.title, caption: p.caption, hashtags: [...p.hashtags], tags: [...p.tags], aiGenerationId: g.id };
+        if (existing) {
+          if (!input.replaceExisting) throw new AiDraftError('variant_exists');
+          ctx.content.replaceVariant(existing.id, fields, me);
+          variantId = existing.id;
+        } else {
+          variantId = ctx.content.insertVariant(c.id, { platform: p.platform, format: p.format, ...fields }, me);
+        }
+        contentId = c.id;
+      }
+      const refs = { contentId, variantId };
+      Object.assign(g, { status: 'applied', appliedBy: me, appliedAt: iso(), appliedVariation: input.variationIndex, appliedHash: input.contentHash, appliedRefs: refs });
+      ctx.audit({ workspaceId: g.workspaceId, actorId: me, action: 'ai_generation.applied', entity: 'ai_generation', entityId: g.id, detail: { variation: input.variationIndex, target: input.target, ...refs }, at: g.appliedAt! });
+      return refs;
     },
   };
 }

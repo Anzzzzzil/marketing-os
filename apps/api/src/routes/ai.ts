@@ -9,6 +9,7 @@ import {
   AI_LANGUAGES,
   AiSettingsSchema,
   BrandProfileSchema,
+  GenerationListQuerySchema,
   RejectGenerationSchema,
   can,
   type BrandProfile,
@@ -96,10 +97,18 @@ export async function registerAiRoutes(app: FastifyInstance, store: DataStore, g
   });
 
   // --- Generations -------------------------------------------------------------
-  app.get<G>(`${base}/ai/generations`, { preHandler: aiUsers }, async (req) => {
+  app.get<G>(`${base}/ai/generations`, { preHandler: aiUsers }, async (req, reply) => {
+    const q = parse(GenerationListQuerySchema, req.query ?? {}, reply);
+    if (!q) return;
     const ctx = req.workspace!;
     const seesAll = can(ctx.role, 'ai:manage');
-    const list = (await store.listGenerations(ctx.workspaceId, ctx)).filter((g) => seesAll || g.createdBy === ctx.userId);
+    const list = (await store.listGenerations(ctx.workspaceId, ctx)).filter(
+      (g) =>
+        (seesAll || g.createdBy === ctx.userId) &&
+        (!q.feature || g.feature === q.feature) &&
+        (!q.status || g.status === q.status) &&
+        (!q.contentId || g.request?.contentId === q.contentId || g.appliedRefs?.contentId === q.contentId),
+    );
     return { generations: list };
   });
 

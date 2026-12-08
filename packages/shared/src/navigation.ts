@@ -27,7 +27,7 @@ export interface NavItem {
 }
 
 /** Modules up to this roadmap phase have working screens. */
-export const BUILT_THROUGH_PHASE = 4;
+export const BUILT_THROUGH_PHASE = 5;
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'overview', label: 'Overview', path: '/', anyOf: ['content:view', 'tasks:view_own'], phase: 1, group: 'main' },

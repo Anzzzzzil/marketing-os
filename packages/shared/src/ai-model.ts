@@ -4,6 +4,7 @@
  * approves it with the right permission.
  */
 import { z } from 'zod';
+import type { AiAcknowledgement, AppliedRefs, DraftRequest, VariationReview } from './ai-drafts.ts';
 
 // ---------------------------------------------------------------------------
 // Languages and features
@@ -139,6 +140,29 @@ export interface AiGeneration {
   reviewedBy: string | null;
   reviewedAt: string | null;
   reviewNote: string | null;
+  // --- M2: drafting -----------------------------------------------------------
+  /** The cleaned request options (drafting features only), so it can be regenerated. */
+  request: DraftRequest | null;
+  /** The generation this one regenerated. */
+  parentId: string | null;
+  /** The creator's saved edits; when set, this is the current text. */
+  editedOutput: unknown;
+  editedBy: string | null;
+  editedAt: string | null;
+  /** Server-built review of each variation of the current text. */
+  review: VariationReview[];
+  appliedBy: string | null;
+  appliedAt: string | null;
+  appliedVariation: number | null;
+  appliedHash: string | null;
+  appliedRefs: AppliedRefs | null;
+  /** Acknowledgements the caller may see (own; all for managers). Detail view only. */
+  acknowledgements: AiAcknowledgement[];
+}
+
+/** The text a person currently sees: their saved edit, or the model's answer. */
+export function currentOutput(g: Pick<AiGeneration, 'output' | 'editedOutput'>): unknown {
+  return g.editedOutput ?? g.output;
 }
 
 export const RejectGenerationSchema = z.object({ note: z.string().trim().max(500).default('') });

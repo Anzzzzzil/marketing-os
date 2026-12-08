@@ -22,8 +22,8 @@ const BUCKET = 'media';
 
 const CAMPAIGN_COLUMNS = 'id, workspace_id, name, objective, start_date, end_date, budget, status, created_at, updated_at';
 const CONTENT_COLUMNS =
-  'id, workspace_id, campaign_id, title, objective, brief, cta, owner_id, reviewer_id, status, due_at, publish_at, revision_count, published_url, created_by, created_at, updated_at, content_variants(platform, format), tasks(count)';
-const VARIANT_COLUMNS = 'id, content_id, platform, format, title, caption, hashtags, updated_at, variant_media(media_id, position)';
+  'id, workspace_id, campaign_id, title, objective, brief, cta, owner_id, reviewer_id, status, due_at, publish_at, revision_count, published_url, ai_generation_id, created_by, created_at, updated_at, content_variants(platform, format), tasks(count)';
+const VARIANT_COLUMNS = 'id, content_id, platform, format, title, caption, hashtags, tags, ai_generation_id, updated_at, variant_media(media_id, position)';
 const MEDIA_COLUMNS =
   'id, workspace_id, name, kind, mime_type, size_bytes, width, height, duration_seconds, tags, alt_text, rights_notes, storage_path, uploaded_by, created_at, variant_media(count)';
 const ACTIVITY_COLUMNS = 'id, content_id, actor_id, event, comment, from_status, to_status, detail, created_at';
@@ -61,6 +61,7 @@ function toContent(r: Row): ContentItem {
     publishAt: str(r.publish_at),
     revisionCount: Number(r.revision_count ?? 0),
     publishedUrl: str(r.published_url),
+    aiGenerationId: str(r.ai_generation_id),
     createdBy: str(r.created_by),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
@@ -82,7 +83,9 @@ function toVariant(r: Row): ContentVariant {
     title: String(r.title ?? ''),
     caption: String(r.caption ?? ''),
     hashtags: (r.hashtags as string[] | null) ?? [],
+    tags: (r.tags as string[] | null) ?? [],
     mediaIds: links.map((l) => String(l.media_id)),
+    aiGenerationId: str(r.ai_generation_id),
     updatedAt: String(r.updated_at),
   };
 }
@@ -255,7 +258,7 @@ export function createSupabaseContent(db: (actor: { token?: string }) => Supabas
       const row = must(
         await client
           .from('content_variants')
-          .insert({ content_id: item.id, platform: input.platform, format: input.format, title: input.title, caption: input.caption, hashtags: input.hashtags })
+          .insert({ content_id: item.id, platform: input.platform, format: input.format, title: input.title, caption: input.caption, hashtags: input.hashtags, tags: input.tags })
           .select('id')
           .single(),
       ) as Row;
@@ -272,7 +275,7 @@ export function createSupabaseContent(db: (actor: { token?: string }) => Supabas
       must(
         await client
           .from('content_variants')
-          .update({ platform: input.platform, format: input.format, title: input.title, caption: input.caption, hashtags: input.hashtags })
+          .update({ platform: input.platform, format: input.format, title: input.title, caption: input.caption, hashtags: input.hashtags, tags: input.tags })
           .eq('id', variant.id),
       );
       await linkMedia(client, variant.id, input.mediaIds);

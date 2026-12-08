@@ -28,7 +28,7 @@ before exploring the repo.
 | Phase | Status |
 |---|---|
 | 1 Foundation, 2 Team ops, 3 Content planning, 4 Targets & reports | Done, pushed (2050c7b) |
-| 5 Claude assistant (M1-M6) | M1 built (awaiting review); M2-M6 pending |
+| 5 Claude assistant (M1-M6) | M1 committed (956acb1); M2 built (awaiting review); M3-M6 pending |
 | 5B AI Marketing Strategy stage 1 (separate module) | Next after 5 |
 | 6 Social OAuth, 6B competitor analysis, 7 Inbox, 8 Publishing + analytics, 8B performance recommendations, 9 Hardening | Planned |
 
@@ -52,7 +52,33 @@ before exploring the repo.
 - Web: `features/settings/BrandProfileCard.tsx`, `AiSettingsCard.tsx`, `lib/ai-queries.ts`. Settings page is lazy-loaded.
 - `scripts/check-bundle-secrets.mjs` runs in `npm run build`.
 
+## Phase 5 M2 map (AI content drafting)
+- shared `ai-drafts.ts` (features, tones/styles, request/apply/ack schemas, model output schemas, payload building,
+  `canonicalPayload`), `claims.ts` (EN+ML claims checker; never says "safe"). `HASHTAG_WORD` includes `\p{M}` (Malayalam fix);
+  YouTube `tags` on variants (`youtubeTagsLength`, 500 max). `AiGeneration` gained request/parent/edit/review/applied fields.
+- API `ai/drafts.ts` (prompts per feature), `ai/context.ts` (brand, content, campaign, recent titles), `ai/review.ts`
+  (payload + SHA-256 hash + flags + checks per variation). Routes `routes/ai-drafts.ts`: POST `/ai/drafts`,
+  `/ai/generations/:id/regenerate|acknowledge|apply`, PATCH `/ai/generations/:id`. Store methods `aiSaveEdit` (ledger),
+  `aiAcknowledge`, `aiApply` (user JWT); demo apply is synchronous via `demo-content` `aiInternals`.
+- DB `20261207000006_ai_drafting.sql`: review_state, ai_flag_acknowledgements, ai_generation_id marker (trigger-protected,
+  unique), recreated ai_reserve/ai_settle, ai_save_edit (service role), ai_acknowledge_flags / ai_apply_generation
+  (authenticated, auth.uid()). Coded refusals raise `MOS:<code>:...` -> `AiDraftError`.
+- Web `features/ai/*` (AiStudioPage, DraftForm, DraftResults, UseInContentDialog, GenerationHistory, ai-ui); AI-drafted
+  chips in Studio/content pages; "Draft with AI" on Draft content; tags field in VariantEditor.
+- `toOutputSchema` strips min/max length/items keywords the structured-output API rejects (kept in descriptions; zod still enforces).
+
+## Decisions (M2)
+- Apply copies the stored review payload only; client sends variation + hash + destination. Acknowledgements are per
+  person, per variation, per hash; edits reset the generation's own acks; regenerating never touches the parent's.
+- Strict Draft-only: AI text goes to new Draft content or existing content in Draft status (not Needs Revision).
+- 2026-12-07: "Reopen for changes" = Approved -> Needs Revision (managers only, note required, owner notified, revision
+  count +1). Approved -> In Production removed (migration `20261207000007_reopen_to_needs_revision.sql`).
+- One language per request. Ideas apply as new content only (title + brief).
+
 ## Known limits / pending
 - AI rate limiter is in-memory (single server). Replace via `RateLimiter` interface (Redis/DB) in Phase 9.
 - PGlite can't run truly concurrent transactions; re-test budget concurrency on real Postgres when Supabase is live.
 - Supabase mode is tested against PGlite stubs only, not a live project.
+- Older (Phase 1-4, M1) SECURITY DEFINER functions pin `search_path = public` (checked); only M2 ones use `''`.
+- Main bundle is ~494 kB (limit 500 kB); next large shared addition may need code splitting.
+- Ideas tab can link content but AI text for existing content only fills platform versions (brief untouched).

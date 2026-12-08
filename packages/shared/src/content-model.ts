@@ -7,8 +7,11 @@ import { can, type Role } from './roles.ts';
 import type { Task } from './task-model.ts';
 import {
   CONTENT_PLATFORMS,
+  HASHTAG_WORD,
+  LIMITS,
   isFormatFor,
   validateVariant,
+  youtubeTagsLength,
   type ContentFormat,
   type ContentPlatform,
   type RuleMedia,
@@ -49,7 +52,8 @@ export const CONTENT_TRANSITIONS: Record<ContentStatus, readonly ContentStatus[]
   in_production: ['planned', 'submitted'],
   submitted: ['approved', 'needs_revision'],
   needs_revision: ['in_production', 'submitted'],
-  approved: ['scheduled', 'in_production'],
+  // Reopening approved content sends it back for revision (with a note), never straight to production.
+  approved: ['scheduled', 'needs_revision'],
   scheduled: ['approved', 'published', 'failed'],
   failed: ['scheduled', 'approved'],
   published: [],
@@ -62,7 +66,7 @@ type MoveKind = 'authoring' | 'review' | 'reopen' | 'publishing';
 
 function moveKind(from: ContentStatus, to: ContentStatus): MoveKind {
   if (from === 'submitted') return 'review';
-  if (from === 'approved' && to === 'in_production') return 'reopen';
+  if (from === 'approved' && to === 'needs_revision') return 'reopen';
   if (to === 'scheduled' || from === 'scheduled' || from === 'failed') return 'publishing';
   return 'authoring';
 }
@@ -155,6 +159,8 @@ export interface ContentItem {
   publishAt: string | null;
   revisionCount: number;
   publishedUrl: string | null;
+  /** Set when the item was created from an AI draft (permanent "AI-drafted" marker). */
+  aiGenerationId: string | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -171,7 +177,11 @@ export interface ContentVariant {
   title: string;
   caption: string;
   hashtags: string[];
+  /** YouTube tags; always empty for other platforms. */
+  tags: string[];
   mediaIds: string[];
+  /** Set when this version's text came from an AI draft (permanent marker). */
+  aiGenerationId: string | null;
   updatedAt: string;
 }
 
@@ -374,7 +384,7 @@ export const ContentStatusSchema = z
   });
 export type ContentStatusInput = z.infer<typeof ContentStatusSchema>;
 
-const HASHTAG = /^[\p{L}\p{N}_]{1,100}$/u;
+const TAG = z.string().trim().min(1).max(100).regex(/^[^,<>]+$/, "Tags can't contain commas or < >.");
 
 export const VariantSchema = z
   .object({
@@ -383,16 +393,25 @@ export const VariantSchema = z
     title: text(300).default(''),
     caption: z.string().max(63206).default(''),
     hashtags: z
-      .array(z.string().trim().transform((h) => h.replace(/^#/, '')).pipe(z.string().regex(HASHTAG, 'Hashtags use letters, numbers and _ only.')))
+      .array(z.string().trim().transform((h) => h.replace(/^#/, '')).pipe(z.string().regex(HASHTAG_WORD, 'Hashtags use letters, numbers and _ only.')))
       .max(30)
       .default([]),
+    tags: z.array(TAG).max(60).default([]),
     mediaIds: z.array(id).max(20).default([]),
   })
   .refine((v) => isFormatFor(v.platform, v.format), {
     message: 'That format is not available on this platform.',
     path: ['format'],
   })
-  .transform((v) => ({ ...v, format: v.format as ContentFormat, hashtags: [...new Set(v.hashtags)] }));
+  .refine((v) => v.platform === 'youtube' || v.tags.length === 0, {
+    message: 'Tags are only used on YouTube.',
+    path: ['tags'],
+  })
+  .refine((v) => youtubeTagsLength(v.tags) <= LIMITS.youtubeTags, {
+    message: `YouTube tags can be up to ${LIMITS.youtubeTags} characters in total.`,
+    path: ['tags'],
+  })
+  .transform((v) => ({ ...v, format: v.format as ContentFormat, hashtags: [...new Set(v.hashtags)], tags: [...new Set(v.tags)] }));
 export type VariantInput = z.infer<typeof VariantSchema>;
 
 export const ContentListQuerySchema = z.object({

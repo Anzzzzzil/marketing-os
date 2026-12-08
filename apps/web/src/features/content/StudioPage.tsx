@@ -32,7 +32,7 @@ import { Modal } from '../../components/ui/Modal';
 import { cn } from '../../lib/cn';
 import { PersonChip, memberMap } from '../tasks/task-ui';
 import { ContentFormDialog } from './ContentFormDialog';
-import { ContentStatusBadge, PlatformChips, formatPublish } from './content-ui';
+import { AiDraftedChip, ContentStatusBadge, PlatformChips, formatPublish } from './content-ui';
 
 type Tab = 'content' | 'campaigns';
 
@@ -210,7 +210,12 @@ function ContentList({ items, byId, campaignName }: { items: ContentItem[]; byId
                   <span className="block truncate text-xs text-slate-500">{c.campaignId ? campaignName.get(c.campaignId) ?? 'Campaign' : 'No campaign'}{c.taskCount > 0 && ` · ${c.taskCount} task${c.taskCount === 1 ? '' : 's'}`}</span>
                 </td>
                 <td className="px-3 py-2.5"><PlatformChips item={c} compact /></td>
-                <td className="px-3 py-2.5"><ContentStatusBadge status={c.status} /></td>
+                <td className="px-3 py-2.5">
+                  <div className="flex flex-wrap gap-1">
+                    <ContentStatusBadge status={c.status} />
+                    {c.aiGenerationId && <AiDraftedChip />}
+                  </div>
+                </td>
                 <td className="px-3 py-2.5"><PersonChip member={c.ownerId ? byId.get(c.ownerId) : undefined} /></td>
                 <td className="px-4 py-2.5 text-xs whitespace-nowrap text-slate-600">{c.publishAt ? formatPublish(c.publishAt) : <span className="text-slate-400">Not scheduled</span>}</td>
               </tr>
@@ -225,6 +230,7 @@ function ContentList({ items, byId, campaignName }: { items: ContentItem[]; byId
               <p className="text-sm font-medium text-slate-900">{c.title}</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <ContentStatusBadge status={c.status} />
+                {c.aiGenerationId && <AiDraftedChip />}
                 <PlatformChips item={c} compact />
               </div>
               <p className="mt-2 inline-flex items-center gap-1 text-xs text-slate-500">

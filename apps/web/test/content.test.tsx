@@ -128,6 +128,81 @@ describe('content page: versions, preview and checks', () => {
     expect(screen.getByText(/Automatic publishing arrives in Phase 8/)).toBeInTheDocument();
   });
 
+  it('reopens approved content for changes with a note, landing on Needs Revision', async () => {
+    const user = await signInAs(/Meera/, '/studio/c2');
+    await screen.findByRole('heading', { name: 'Monsoon-proof windows' });
+    for (const name of ['Start production', 'Resume production']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reopen for changes' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reopen for changes' });
+    await user.click(within(dialog).getByRole('button', { name: 'Send back for changes' }));
+    expect(within(dialog).getByText('Explain what needs to change.')).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText('What needs to change?'), 'Swap in the new monsoon photo.');
+    await user.click(within(dialog).getByRole('button', { name: 'Send back for changes' }));
+    await waitFor(() => expect(screen.getAllByText('Needs Revision').length).toBeGreaterThan(0));
+    expect(screen.queryAllByText('In Production')).toHaveLength(0);
+    expect(screen.getByText('Swap in the new monsoon photo.')).toBeInTheDocument();
+  });
+
+  it('tells the manager reopening their own content that no notification is sent', async () => {
+    const user = await signInAs(/Meera/, '/studio/c2');
+    await screen.findByRole('heading', { name: 'Monsoon-proof windows' });
+    await user.click(screen.getByRole('button', { name: 'Reopen for changes' }));
+    // c2 is owned by Rahul, so the usual hint shows.
+    let dialog = screen.getByRole('dialog', { name: 'Reopen for changes' });
+    expect(within(dialog).getByText('The owner sees this in their notifications and in the history.')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    // c4 is owned by Meera: move it to Approved through the normal workflow, then reopen.
+    await user.click(within(screen.getAllByRole('navigation', { name: 'Main' })[0]!).getByRole('link', { name: /Content Studio/ }));
+    await user.click((await screen.findAllByRole('link', { name: 'Installation time-lapse' }))[0]!);
+    await user.click(await screen.findByRole('button', { name: 'Submit for review' }));
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await user.click(await screen.findByRole('button', { name: 'Reopen for changes' }));
+    dialog = screen.getByRole('dialog', { name: 'Reopen for changes' });
+    expect(within(dialog).getByText('You own this content, so no notification is sent. The note is saved in the history.')).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText('What needs to change?'), 'Trim the intro.');
+    await user.click(within(dialog).getByRole('button', { name: 'Send back for changes' }));
+    await waitFor(() => expect(screen.getAllByText('Needs Revision').length).toBeGreaterThan(0));
+    expect(screen.getByText('Trim the intro.')).toBeInTheDocument();
+  });
+
+  it('does not offer reopening to the content owner', async () => {
+    await signInAs(/Rahul/, '/studio/c2');
+    await screen.findByRole('heading', { name: 'Monsoon-proof windows' });
+    expect(screen.queryByRole('button', { name: 'Reopen for changes' })).not.toBeInTheDocument();
+  });
+
+  it('never carries unsaved version choices over to another content item', async () => {
+    // Real browser history, so Back returns to an already-loaded item without a loading state.
+    window.history.pushState({}, '', '/studio/c6');
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(within(await screen.findByRole('list', { name: 'Demo users' })).getByText(/Rahul/));
+    await screen.findByRole('heading', { name: 'Diwali offer teaser' });
+    // Normal default for content that isn't an AI idea.
+    expect(screen.getByLabelText('Platform')).toHaveValue('instagram');
+    expect(screen.getByLabelText('Format')).toHaveValue('reel');
+    expect(screen.queryByText(/Suggested by the AI idea/)).not.toBeInTheDocument();
+
+    // Open a second item without versions and leave unsaved choices there: Facebook Reel with a video.
+    await user.click(screen.getByRole('button', { name: /Duplicate/ }));
+    await screen.findByRole('heading', { name: 'Copy of Diwali offer teaser' });
+    await user.selectOptions(screen.getByLabelText('Platform'), 'facebook');
+    await user.click(screen.getByRole('button', { name: /Choose media/ }));
+    const picker = await screen.findByRole('dialog');
+    await user.click(await within(picker).findByRole('button', { name: /Rain test reel \(sample\)\.mp4/ }));
+    await user.click(within(picker).getByRole('button', { name: 'Use selected' }));
+    expect(screen.getByText('Media (1)')).toBeInTheDocument();
+
+    // Back to the first item (already loaded): none of those choices may appear.
+    window.history.back();
+    await screen.findByRole('heading', { name: 'Diwali offer teaser' });
+    await waitFor(() => expect(screen.getByLabelText('Platform')).toHaveValue('instagram'));
+    expect(screen.getByLabelText('Format')).toHaveValue('reel');
+    expect(screen.getByText('Media (0)')).toBeInTheDocument();
+    window.history.pushState({}, '', '/');
+  });
+
   it('requires a note to request changes', async () => {
     const user = await signInAs(/Meera/, '/studio/c3');
     await user.click(await screen.findByRole('button', { name: 'Request changes' }));

@@ -228,14 +228,14 @@ export function createDemoStore(): DemoStore {
     issueFileToken,
     tasks: () => tasks,
   });
-  const { onTaskLinked, ...contentStore } = content;
+  const { onTaskLinked, aiInternals, ...contentStore } = content;
   const targetStore = createDemoTargets({
     tasks: () => tasks,
     activity: () => activity,
     content: (ws) => contentStore.listContent(ws, { userId: 'u-admin', role: 'super_admin' }),
   });
 
-  const { generations: aiGenerations, ...aiStore } = createDemoAi({ audit: (e) => auditLog.push(e) });
+  const { generations: aiGenerations, ...aiStore } = createDemoAi({ audit: (e) => auditLog.push(e), content: aiInternals });
 
   return {
     auditLog,

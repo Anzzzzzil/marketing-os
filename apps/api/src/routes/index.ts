@@ -9,6 +9,7 @@ import { registerContentRoutes } from './content.ts';
 import { registerMediaRoutes } from './media.ts';
 import { registerTargetRoutes } from './targets.ts';
 import { registerAiRoutes } from './ai.ts';
+import { registerAiDraftRoutes } from './ai-drafts.ts';
 import type { AiService } from '../ai/service.ts';
 import { parse } from './http.ts';
 
@@ -28,6 +29,7 @@ export async function registerRoutes(app: FastifyInstance, store: DataStore, opt
   await registerMediaRoutes(app, store, guards);
   await registerTargetRoutes(app, store, guards, opts);
   await registerAiRoutes(app, store, guards, opts.ai);
+  await registerAiDraftRoutes(app, store, guards, opts.ai);
 
   // --- Notifications (always your own) ----------------------------------------
   const base = '/api/workspaces/:workspaceId';

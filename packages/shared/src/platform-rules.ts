@@ -10,6 +10,8 @@
  *   - YouTube Shorts: vertical or square, up to 3 minutes; titles up to 100
  *     characters; descriptions up to 5,000 characters.
  *   - Facebook post text up to 63,206 characters.
+ *   - YouTube tags: up to 500 characters in total (commas count; a tag with a
+ *     space counts two extra characters for its quotes).
  */
 export const PLATFORM_RULES_CHECKED = '2026-12-07';
 
@@ -52,6 +54,7 @@ export const LIMITS = {
   youtubeTitle: 100,
   youtubeDescription: 5000,
   youtubeShortSeconds: 180,
+  youtubeTags: 500,
 } as const;
 
 /** The parts of a media asset the rules need. */
@@ -70,15 +73,27 @@ export interface RuleVariant {
   title: string;
   caption: string;
   hashtags: string[];
+  /** YouTube tags (not hashtags). Empty for other platforms. */
+  tags?: string[];
 }
 
 export interface ValidationIssue {
   level: 'error' | 'warning';
-  field: 'title' | 'caption' | 'hashtags' | 'media';
+  field: 'title' | 'caption' | 'hashtags' | 'tags' | 'media';
   message: string;
 }
 
-const HASHTAG_IN_TEXT = /(^|\s)#[\p{L}\p{N}_]+/gu;
+// \p{M} (combining marks) is needed for Malayalam and other Indic scripts:
+// most Malayalam words contain vowel signs, e.g. #കേരളം.
+const HASHTAG_IN_TEXT = /(^|\s)#[\p{L}\p{M}\p{N}_]+/gu;
+/** One hashtag without its #: letters (with marks), numbers and underscores. */
+export const HASHTAG_WORD = /^[\p{L}\p{M}\p{N}_]{1,100}$/u;
+
+/** Characters YouTube counts for a tag list: commas between tags, quotes around tags with spaces. */
+export function youtubeTagsLength(tags: string[]): number {
+  if (tags.length === 0) return 0;
+  return tags.reduce((n, t) => n + [...t].length + (/\s/.test(t) ? 2 : 0), 0) + (tags.length - 1);
+}
 
 /** Hashtags written in the caption plus those in the hashtag list, without duplicates. */
 export function countHashtags(caption: string, hashtags: string[]): number {
@@ -129,6 +144,10 @@ export function validateVariant(variant: RuleVariant, media: RuleMedia[]): Valid
     if (media.some(unknownSize)) warn('media', "Some media has unknown dimensions, so its shape couldn't be checked.");
   };
 
+  if (variant.platform !== 'youtube' && (variant.tags?.length ?? 0) > 0) {
+    error('tags', 'Tags are only used on YouTube. Use hashtags on other platforms.');
+  }
+
   switch (variant.platform) {
     case 'instagram': {
       if (captionLength > LIMITS.instagramCaption) {
@@ -176,6 +195,10 @@ export function validateVariant(variant: RuleVariant, media: RuleMedia[]): Valid
       break;
     }
     case 'youtube': {
+      const tagsLength = youtubeTagsLength(variant.tags ?? []);
+      if (tagsLength > LIMITS.youtubeTags) {
+        error('tags', `YouTube tags can be up to ${LIMITS.youtubeTags} characters in total (now ${tagsLength}).`);
+      }
       const titleLength = [...variant.title.trim()].length;
       if (titleLength === 0) error('title', 'YouTube needs a title.');
       else if (titleLength > LIMITS.youtubeTitle) error('title', `YouTube titles can be up to ${LIMITS.youtubeTitle} characters (now ${titleLength}).`);

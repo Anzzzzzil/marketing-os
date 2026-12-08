@@ -1,9 +1,15 @@
+import { AI_APPLY_ERRORS } from '@mos/shared';
 import type {
   AiFeature,
   AiGeneration,
   AiLanguage,
   AiSettingsInput,
   AiUsageRow,
+  AppliedRefs,
+  ApplyDraftInput,
+  DraftRequest,
+  VariationReview,
+  AiApplyErrorCode,
   AppNotification,
   BrandProfile,
   BrandProfileInput,
@@ -165,6 +171,18 @@ export interface DataStore {
   aiReserve(req: AiReserveRequest): Promise<string>;
   /** Ledger: replace a reservation with actual usage. Once per generation. */
   aiSettle(req: AiSettleRequest): Promise<void>;
+  /**
+   * M2: save the creator's edit with its server-built review. Resets the
+   * generation's acknowledgements. Runs through the ledger (service role).
+   */
+  aiSaveEdit(req: AiSaveEditRequest): Promise<void>;
+  /** M2: acknowledge exactly the current flags of one variation, as the signed-in user. */
+  aiAcknowledge(generation: AiGeneration, ack: AiAcknowledgeRequest, actor: Actor): Promise<void>;
+  /**
+   * M2: copy a stored, reviewed variation into a Draft, atomically and once.
+   * Throws AiDraftError (conflicts), or errors with statusCode 403/404.
+   */
+  aiApply(generation: AiGeneration, input: ApplyDraftInput, actor: Actor): Promise<AppliedRefs>;
 
   notifications(workspaceId: string, actor: Actor): Promise<AppNotification[]>;
   markNotificationsRead(workspaceId: string, ids: string[] | 'all', actor: Actor): Promise<void>;
@@ -217,6 +235,10 @@ export interface AiReserveRequest {
   inputSummary: string;
   tokens: number;
   defaultBudget: number;
+  /** M2: cleaned request options, stored so the draft can be regenerated. */
+  request?: DraftRequest | null;
+  /** M2: the generation being regenerated (must be the actor's, or the actor a manager). */
+  parentId?: string | null;
 }
 
 export interface AiSettleRequest {
@@ -232,6 +254,30 @@ export interface AiSettleRequest {
   currency: string | null;
   pricing: unknown;
   error: string | null;
+  /** M2: review record per variation (drafts only). */
+  review?: VariationReview[];
+}
+
+export interface AiSaveEditRequest {
+  generationId: string;
+  workspaceId: string;
+  actorId: string;
+  output: unknown;
+  review: VariationReview[];
+  flags: unknown[];
+}
+
+export interface AiAcknowledgeRequest {
+  variationIndex: number;
+  contentHash: string;
+  flagIds: string[];
+}
+
+/** A refused draft action with a code the screen understands (409 unless noted). */
+export class AiDraftError extends Error {
+  constructor(public code: AiApplyErrorCode, message?: string, public status = 409) {
+    super(message ?? AI_APPLY_ERRORS[code]);
+  }
 }
 
 /** The workspace's monthly AI budget would be exceeded. */

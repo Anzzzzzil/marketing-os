@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CONTENT_TRANSITIONS,
   ContentStatusSchema,
   VariantSchema,
   canEditContent,
@@ -52,9 +53,15 @@ describe('content workflow permissions', () => {
     expect(checkContentTransition('failed', 'scheduled', actor('social_media_executive')).ok).toBe(true);
   });
 
-  it('only lets a manager reopen approved content', () => {
-    expect(checkContentTransition('approved', 'in_production', actor('content_creator', { isOwner: true })).ok).toBe(false);
-    expect(checkContentTransition('approved', 'in_production', actor('super_admin')).ok).toBe(true);
+  it('reopens approved content for revision (managers only), never straight to production', () => {
+    expect(CONTENT_TRANSITIONS.approved).toEqual(['scheduled', 'needs_revision']);
+    expect(checkContentTransition('approved', 'needs_revision', actor('super_admin')).ok).toBe(true);
+    expect(checkContentTransition('approved', 'needs_revision', actor('marketing_manager')).ok).toBe(true);
+    expect(checkContentTransition('approved', 'needs_revision', actor('content_creator', { isOwner: true })).ok).toBe(false);
+    expect(checkContentTransition('approved', 'needs_revision', actor('social_media_executive', { isReviewer: true })).ok).toBe(false);
+    for (const role of ['super_admin', 'marketing_manager', 'content_creator', 'social_media_executive'] as const) {
+      expect(checkContentTransition('approved', 'in_production', actor(role, { isOwner: true, isReviewer: true })).ok).toBe(false);
+    }
   });
 
   it('rejects moves the workflow does not allow, and published is final', () => {
@@ -151,7 +158,7 @@ describe('scheduling readiness', () => {
   const media: MediaAsset[] = [
     { id: 'm1', workspaceId: 'w', name: 'reel.mp4', kind: 'video', mimeType: 'video/mp4', sizeBytes: 1, width: 1080, height: 1920, durationSeconds: 20, tags: [], altText: '', rightsNotes: '', uploadedBy: null, createdAt: '', usageCount: 1 },
   ];
-  const good: ContentVariant = { id: 'v1', contentId: 'c', platform: 'instagram', format: 'reel', title: '', caption: 'Hi', hashtags: [], mediaIds: ['m1'], updatedAt: '' };
+  const good: ContentVariant = { id: 'v1', contentId: 'c', platform: 'instagram', format: 'reel', title: '', caption: 'Hi', hashtags: [], tags: [], mediaIds: ['m1'], aiGenerationId: null, updatedAt: '' };
   const now = new Date('2027-01-10T10:00:00Z').getTime();
   const future = { publishAt: '2027-01-11T10:00:00Z' };
 
